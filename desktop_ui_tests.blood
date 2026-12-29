@@ -284,6 +284,12 @@ test "desktop_ui_token_field_masks_and_caps_values" {
     assert token_input_backspace("abc".clone()) == "ab"
     assert token_input_backspace("".clone()) == ""
     assert token_input_backspace("aé".clone()) == "a"
+    let (replaced, cursor) = token_input_insert("abcdef".clone(), 2u64, 4u64, "Z ".clone())
+    assert replaced == "abZef" && cursor == 3u64
+    assert token_input_insert("abcdef".clone(), 2u64, 4u64, " \n".clone()).0 == "abcdef"
+    assert token_input_delete("abcdef".clone(), 2u64, 4u64) == ("abef".clone(), 2u64)
+    let (bs_s, bs_e) = token_selection_bounds("abc".clone(), 3u64, 1u64)
+    assert bs_s == 1u64 && bs_e == 3u64
 
     let st = dui_t_state()
     st.modal = DeskModal.Tokens

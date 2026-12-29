@@ -1102,6 +1102,32 @@ test "desktop_token_manager_saves_clears_and_updates_worker" {
         desktop_update(mut st, DMsg.TokenPaste, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
         assert st.token_input == "abc12"
         assert !st.token_notice_ok
+        desktop_update(mut st, DMsg.TokenInput { text: "abcdef".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        desktop_update(mut st, DMsg.TokenMove { left: true, extend: false }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.token_cursor == 5u64 && st.token_anchor == 5u64
+        desktop_update(mut st, DMsg.TokenAppend { text: "X".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.token_input == "abcdeXf"
+        desktop_update(mut st, DMsg.TokenMove { left: true, extend: false }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        desktop_update(mut st, DMsg.TokenMove { left: true, extend: true }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.token_cursor == 4u64 && st.token_anchor == 5u64
+        desktop_update(mut st, DMsg.TokenAppend { text: "z".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.token_input == "abcdzXf"
+        desktop_update(mut st, DMsg.TokenDelete, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.token_input == "abcdzf"
+        desktop_update(mut st, DMsg.TokenUndo, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.token_input == "abcdzXf"
+        desktop_update(mut st, DMsg.TokenUndo, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.token_input == "abcdeXf"
+        desktop_update(mut st, DMsg.TokenRedo, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.token_input == "abcdzXf"
+        desktop_update(mut st, DMsg.TokenSelectAll, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.token_anchor == 0u64 && st.token_cursor == 7u64
+        desktop_update(mut st, DMsg.TokenBackspace, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.token_input.is_empty()
+        desktop_update(mut st, DMsg.TokenUndo, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.token_input == "abcdzXf"
+        desktop_update(mut st, DMsg.TokenEdge { end: false, extend: false }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.token_cursor == 0u64 && st.token_anchor == 0u64
         desktop_update(mut st, DMsg.TokenInput { text: "  super-secret-token  ".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
         desktop_update(mut st, DMsg.TokenSave, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
         assert st.token_edit_key.is_empty()

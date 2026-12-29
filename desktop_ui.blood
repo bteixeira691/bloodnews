@@ -3552,35 +3552,88 @@ fn dui_token_desc(key: str) -> str {
     return "".clone()
 }
 
+fn dui_token_field_change(move text: str) -> DMsg {
+    let _ = text
+    return DMsg.TokenNoop
+}
+
 fn dui_token_field_input(e: ui.InputEvent) -> ui.Reply<DMsg> {
     match e.kind {
-        .Down { button, .. } => {
-            if button is ui.Button.Left { return .Take }
-            return .Pass
-        },
         .Text { text } => {
             if text.is_empty() { return .Take }
             return .Send(DMsg.TokenAppend { text: text.clone() })
         },
+        .Composing { .. } => return .Take,
+        .Down { .. } | .Up { .. } | .Focus | .Blur => return .Pass,
         .Key { key, repeat } => {
             let _ = repeat
             if e.mods.cmd || e.mods.ctrl {
                 match key {
+                    ui.KeyIn.Left => return .Send(DMsg.TokenEdge { end: false, extend: e.mods.shift }),
+                    ui.KeyIn.Right => return .Send(DMsg.TokenEdge { end: true, extend: e.mods.shift }),
                     ui.KeyIn.Char { ch } => {
-                        if ch == 'v' || ch == 'V' { return .Send(DMsg.TokenPaste) }
-                        if ch == 'a' || ch == 'A' || ch == 'c' || ch == 'C' || ch == 'x' || ch == 'X' { return .Take }
+                        let lower = if ch >= 'A' && ch <= 'Z' { ch + 32u32 } else { ch }
+                        if lower == 'v' { return .Send(DMsg.TokenPaste) }
+                        if lower == 'a' { return .Send(DMsg.TokenSelectAll) }
+                        if lower == 'c' || lower == 'x' { return .Take }
+                        if lower == 'z' {
+                            if e.mods.shift { return .Send(DMsg.TokenRedo) }
+                            return .Send(DMsg.TokenUndo)
+                        }
+                        if lower == 'y' { return .Send(DMsg.TokenRedo) }
                     },
                     _ => (),
                 }
             }
             match key {
+                ui.KeyIn.Left => return .Send(DMsg.TokenMove { left: true, extend: e.mods.shift }),
+                ui.KeyIn.Right => return .Send(DMsg.TokenMove { left: false, extend: e.mods.shift }),
+                ui.KeyIn.Home => return .Send(DMsg.TokenEdge { end: false, extend: e.mods.shift }),
+                ui.KeyIn.End => return .Send(DMsg.TokenEdge { end: true, extend: e.mods.shift }),
                 ui.KeyIn.Backspace => return .Send(DMsg.TokenBackspace),
-                ui.KeyIn.Space | ui.KeyIn.Delete => return .Take,
+                ui.KeyIn.Delete => return .Send(DMsg.TokenDelete),
+                ui.KeyIn.Space | ui.KeyIn.Up | ui.KeyIn.Down => return .Take,
                 _ => return .Pass,
             }
         },
         _ => return .Pass,
     }
+}
+
+fn dui_token_masked_display(state: DState, mut v: ui.View<DMsg>, masked_st: ui.StyleId, selected_st: ui.StyleId, caret_st: ui.StyleId, placeholder_st: ui.StyleId) {
+    let value = state.token_input.clone()
+    let n = value.len()
+    if n == 0u64 {
+        v.text("placeholder", "Paste or type a token (hidden)", placeholder_st)
+        return
+    }
+    let cursor = if state.token_cursor > n { n } else { state.token_cursor }
+    let (sel_start, sel_end) = token_selection_bounds(value, state.token_anchor, cursor)
+    let limit = 48u64
+    let win_start = if n > limit {
+        let half = limit / 2u64
+        let s = if cursor > half { cursor - half } else { 0u64 }
+        if s + limit > n { n - limit } else { s }
+    } else { 0u64 }
+    let win_end = if win_start + limit > n { n } else { win_start + limit }
+    if win_start > 0u64 { v.text("lead", "…", masked_st) }
+    let clipped_start = if sel_start < win_start { win_start } else if sel_start > win_end { win_end } else { sel_start }
+    let clipped_end = if sel_end < win_start { win_start } else if sel_end > win_end { win_end } else { sel_end }
+    if sel_start != sel_end && clipped_start < clipped_end {
+        let pre = clipped_start - win_start
+        if pre > 0u64 { v.text("pre", token_mask_segment(pre), masked_st) }
+        v.text("selection", token_mask_segment(clipped_end - clipped_start), selected_st)
+        let post = win_end - clipped_end
+        if post > 0u64 { v.text("post", token_mask_segment(post), masked_st) }
+    } else {
+        let cur = if cursor < win_start { win_start } else if cursor > win_end { win_end } else { cursor }
+        let pre = cur - win_start
+        if pre > 0u64 { v.text("pre", token_mask_segment(pre), masked_st) }
+        v.text("caret", "▏", caret_st)
+        let post = win_end - cur
+        if post > 0u64 { v.text("post", token_mask_segment(post), masked_st) }
+    }
+    if win_end < n { v.text("tail", "…", masked_st) }
 }
 
 fn dui_tokens_body(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
@@ -3629,6 +3682,29 @@ fn dui_tokens_body(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
         font: ui.Font.sized(12.5, ui.FACE_REGULAR)
         color: .Some(p.subtle)
     })
+    let selected_st = v.style(ui.Style {
+        bg: .Some(p.accent.with_alpha(0.28))
+        font: ui.Font.sized(12.5, ui.FACE_MONO)
+        color: .Some(p.bright)
+    })
+    let caret_st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_MONO)
+        color: .Some(p.accent)
+    })
+    let ghost_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(ui.Color.clear())
+        pressed_bg: .Some(ui.Color.clear())
+        border_w: 0.0
+        hover_border: .Some(ui.Color.clear())
+        pressed_border: .Some(ui.Color.clear())
+        pad: ui.Insets.xy(10.0, 0.0)
+        font: ui.Font.sized(12.5, ui.FACE_MONO)
+        color: .Some(ui.Color.clear())
+        hover_color: .Some(ui.Color.clear())
+        pressed_color: .Some(ui.Color.clear())
+        caret_ink: .Some(ui.Color.clear())
+    })
     v.col("tokens_body", ui.Box { w: .Fill, h: .Hug, gap: 9.0 }, |mut v| {
         v.text("tokens_intro", "Manage API credentials here. Values are never shown after saving; they live in the private 0600 secrets file, never in config.toml. Environment variables override saved values and take precedence.", intro_st)
         if !state.token_edit_key.is_empty() {
@@ -3636,18 +3712,24 @@ fn dui_tokens_body(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
             v.col("token_edit_panel", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: row_st }, |mut v| {
                 v.text("edit_title", "Set ${key}", title_st)
                 v.text("edit_desc", dui_token_desc(key.clone()), desc_st)
-                v.row("token_field", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, style: field_st }, |mut v| {
-                    if state.token_input.is_empty() {
-                        v.text("placeholder", "Paste or type a token (hidden)", placeholder_st)
-                    } else {
-                        v.text("masked", token_mask_text(state.token_input.clone()), masked_st)
-                    }
+                let ghost_spec = ui.FieldSpec {
+                    w: .Fill
+                    h: .Fill
+                    style: ghost_st
+                    font: .Some(ui.Font.sized(12.5, ui.FACE_MONO))
+                }
+                v.stack("token_field_stack", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 } }, |mut v| {
+                    v.row("token_display", ui.Box { w: .Fill, h: .Fill, align: .Center, style: field_st }, |mut v| {
+                        dui_token_masked_display(state, mut v, masked_st, selected_st, caret_st, placeholder_st)
+                    })
+                    v.decorative()
+                    v.field("token_a11y", "API token value for ${secret_key_label(key.clone())}, hidden", token_mask_text(state.token_input.clone()), ghost_spec, dui_token_field_change)
+                    v.on_input(|move e| dui_token_field_input(e))
                 })
-                v.on_input(|move e| dui_token_field_input(e))
                 v.row("edit_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
                     dui_btn(mut v, p, "token_save", "Save token", .Primary, DMsg.TokenSave)
                     dui_btn(mut v, p, "token_cancel", "Cancel", .Secondary, DMsg.TokenCancel)
-                    v.text_box("edit_hint", "Hidden while typing · paste or type · Backspace deletes", .Fill, .Hug, small_note)
+                    v.text_box("edit_hint", "Hidden while typing · arrows/Home/End move · Shift selects · Cmd/Ctrl+Z undoes", .Fill, .Hug, small_note)
                 })
             })
         } else {

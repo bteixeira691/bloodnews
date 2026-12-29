@@ -74,7 +74,14 @@ pub enum DMsg {
     TokenInput { text: str },
     TokenAppend { text: str },
     TokenBackspace,
+    TokenDelete,
+    TokenMove { left: bool, extend: bool },
+    TokenEdge { end: bool, extend: bool },
+    TokenSelectAll,
+    TokenUndo,
+    TokenRedo,
     TokenPaste,
+    TokenNoop,
     TokenSave,
     TokenCancel,
     TokenClear { name: str },
@@ -108,6 +115,10 @@ pub struct DState {
     pub token_file: Vec<bool> = Vec.new<bool>()
     pub token_edit_key: str = ""
     pub token_input: str = ""
+    pub token_cursor: u64 = 0u64
+    pub token_anchor: u64 = 0u64
+    pub token_undo: Vec<str> = Vec.new<str>()
+    pub token_redo: Vec<str> = Vec.new<str>()
     pub token_notice: str = ""
     pub token_notice_ok: bool = true
     pub native_image: NativeImage = NativeImage {}
@@ -1217,47 +1228,146 @@ fn desk_wheel_apply(mut s: DState, pane: DeskPane, delta: i64) {
 }
 
 pub const TOKEN_INPUT_MAX_BYTES: u64 = 4096u64
+pub const TOKEN_UNDO_LIMIT: u64 = 64u64
 
-/// Append only printable non-space ASCII token bytes, capped at the secrets limit.
-pub fn token_input_append(current: str, extra: str) -> str {
-    let out = std.text.with_capacity(current.len() + extra.len() + 1u64)
-    let i = 0u64
-    while i < current.len() {
-        out.push_byte(current.byte(i))
-        i += 1u64
+pub fn token_selection_bounds(value: str, anchor: u64, cursor: u64) -> (u64, u64) {
+    let n = value.len()
+    let a = if anchor > n { n } else { anchor }
+    let c = if cursor > n { n } else { cursor }
+    if a <= c { return (a, c) }
+    return (c, a)
+}
+
+pub fn token_prev_index(value: str, at: u64) -> u64 {
+    let n = if at > value.len() { value.len() } else { at }
+    let p = n
+    while p > 0u64 {
+        p -= 1u64
+        if (value.byte(p) & 0xC0u8) != 0x80u8 { return p }
     }
-    let j = 0u64
-    while j < extra.len() {
-        let b = extra.byte(j)
-        if b >= 0x21u8 && b <= 0x7Eu8 && out.len() < TOKEN_INPUT_MAX_BYTES {
+    return 0u64
+}
+
+pub fn token_next_index(value: str, at: u64) -> u64 {
+    let n = value.len()
+    if at >= n { return n }
+    let p = at + 1u64
+    while p < n {
+        if (value.byte(p) & 0xC0u8) != 0x80u8 { return p }
+        p += 1u64
+    }
+    return n
+}
+
+pub fn token_filter_ascii(text: str) -> str {
+    let out = std.text.with_capacity(text.len())
+    let i = 0u64
+    while i < text.len() {
+        let b = text.byte(i)
+        if b >= 0x21u8 && b <= 0x7Eu8 {
             out.push_byte(b)
         }
-        j += 1u64
+        i += 1u64
     }
     return out
 }
 
-pub fn token_input_backspace(value: str) -> str {
-    if value.is_empty() { return "".clone() }
-    let n = value.len()
-    while n > 0u64 {
-        n -= 1u64
-        if (value.byte(n) & 0xC0u8) != 0x80u8 { break }
+/// Insert filtered printable ASCII at the selected range, capped at the secrets limit.
+pub fn token_input_insert(current: str, anchor: u64, cursor: u64, extra: str) -> (str, u64) {
+    let (s, e) = token_selection_bounds(current.clone(), anchor, cursor)
+    let clean = token_filter_ascii(extra)
+    if clean.is_empty() { return (current.clone(), s) }
+    let out = std.text.with_capacity(current.len() + clean.len() + 1u64)
+    let i = 0u64
+    while i < s {
+        out.push_byte(current.byte(i))
+        i += 1u64
     }
-    return value[0..n].clone()
+    let kept = current.len() - (e - s)
+    let room = if kept >= TOKEN_INPUT_MAX_BYTES { 0u64 } else { TOKEN_INPUT_MAX_BYTES - kept }
+    let before_add = out.len()
+    let j = 0u64
+    while j < clean.len() {
+        let b = clean.byte(j)
+        if out.len() - before_add < room {
+            out.push_byte(b)
+        }
+        j += 1u64
+    }
+    let inserted = out.len() - before_add
+    let k = e
+    while k < current.len() {
+        out.push_byte(current.byte(k))
+        k += 1u64
+    }
+    return (out, s + inserted)
+}
+
+pub fn token_input_delete(current: str, anchor: u64, cursor: u64) -> (str, u64) {
+    let (s, e) = token_selection_bounds(current.clone(), anchor, cursor)
+    let out = std.text.with_capacity(current.len())
+    let i = 0u64
+    while i < s {
+        out.push_byte(current.byte(i))
+        i += 1u64
+    }
+    let k = e
+    while k < current.len() {
+        out.push_byte(current.byte(k))
+        k += 1u64
+    }
+    return (out, s)
+}
+
+/// Append only printable non-space ASCII token bytes, capped at the secrets limit.
+pub fn token_input_append(current: str, extra: str) -> str {
+    let n = current.len()
+    let (next, _) = token_input_insert(current, n, n, extra)
+    return next
+}
+
+pub fn token_input_backspace(value: str) -> str {
+    let n = value.len()
+    let (next, _) = token_input_delete(value, token_prev_index(value.clone(), n), n)
+    return next
+}
+
+pub fn token_mask_segment(count: u64) -> str {
+    let out = std.text.with_capacity(count * 3u64 + 4u64)
+    let i = 0u64
+    while i < count {
+        out.push("•")
+        i += 1u64
+    }
+    return out
 }
 
 /// Display-only mask: never includes plaintext token bytes.
 pub fn token_mask_text(value: str) -> str {
     let shown = if value.len() > 48u64 { 48u64 } else { value.len() }
-    let out = std.text.with_capacity(shown * 3u64 + 4u64)
-    let i = 0u64
-    while i < shown {
-        out.push("•")
-        i += 1u64
+    let out = token_mask_segment(shown)
+    if value.len() > 48u64 {
+        let with_more = std.text.with_capacity(out.len() + 4u64)
+        with_more.push(out)
+        with_more.push("…")
+        return with_more
     }
-    if value.len() > 48u64 { out.push("…") }
     return out
+}
+
+fn token_clear_edit_state(mut s: DState) {
+    s.token_input = ""
+    s.token_cursor = 0u64
+    s.token_anchor = 0u64
+    s.token_undo.clear()
+    s.token_redo.clear()
+}
+
+fn token_push_undo(mut s: DState) {
+    if s.token_undo.len() < TOKEN_UNDO_LIMIT {
+        s.token_undo.push(s.token_input.clone())
+    }
+    s.token_redo.clear()
 }
 
 fn run_clipboard_command(prog: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Env } {
@@ -1724,7 +1834,7 @@ pub fn desktop_update(mut s: DState, move msg: DMsg, mut cmds: ui.Cmds<DMsg>, db
         .OpenTokens => {
             s.modal = DeskModal.Tokens
             s.token_edit_key = ""
-            s.token_input = ""
+            token_clear_edit_state(mut s)
             s.token_notice = ""
             s.token_notice_ok = true
             desk_token_presence(mut s)
@@ -1743,41 +1853,118 @@ pub fn desktop_update(mut s: DState, move msg: DMsg, mut cmds: ui.Cmds<DMsg>, db
                 return
             }
             s.token_edit_key = name
-            s.token_input = ""
+            token_clear_edit_state(mut s)
             s.token_notice = ""
             s.token_notice_ok = true
         },
         .TokenInput { text } => {
             s.token_input = text
+            let n = s.token_input.len()
+            s.token_cursor = n
+            s.token_anchor = n
+            s.token_undo.clear()
+            s.token_redo.clear()
             s.token_notice = ""
             s.token_notice_ok = true
         },
         .TokenAppend { text } => {
-            let next = token_input_append(s.token_input.clone(), text)
+            let (next, cursor) = token_input_insert(s.token_input.clone(), s.token_anchor, s.token_cursor, text)
             if next != s.token_input {
+                token_push_undo(mut s)
                 s.token_input = next
+                s.token_cursor = cursor
+                s.token_anchor = cursor
                 s.token_notice = ""
                 s.token_notice_ok = true
             }
         },
         .TokenBackspace => {
-            s.token_input = token_input_backspace(s.token_input.clone())
+            let (sel_s, sel_e) = token_selection_bounds(s.token_input.clone(), s.token_anchor, s.token_cursor)
+            let start = if sel_s != sel_e { sel_s } else { token_prev_index(s.token_input.clone(), s.token_cursor) }
+            let end = if sel_s != sel_e { sel_e } else { s.token_cursor }
+            if start != end {
+                let (next, cursor) = token_input_delete(s.token_input.clone(), start, end)
+                if next != s.token_input {
+                    token_push_undo(mut s)
+                    s.token_input = next
+                    s.token_cursor = cursor
+                    s.token_anchor = cursor
+                }
+            }
+        },
+        .TokenDelete => {
+            let (sel_s, sel_e) = token_selection_bounds(s.token_input.clone(), s.token_anchor, s.token_cursor)
+            let start = if sel_s != sel_e { sel_s } else { s.token_cursor }
+            let end = if sel_s != sel_e { sel_e } else { token_next_index(s.token_input.clone(), s.token_cursor) }
+            if start != end {
+                let (next, cursor) = token_input_delete(s.token_input.clone(), start, end)
+                if next != s.token_input {
+                    token_push_undo(mut s)
+                    s.token_input = next
+                    s.token_cursor = cursor
+                    s.token_anchor = cursor
+                }
+            }
+        },
+        .TokenMove { left, extend } => {
+            let n = s.token_input.len()
+            let cur = if s.token_cursor > n { n } else { s.token_cursor }
+            let next = if left { token_prev_index(s.token_input.clone(), cur) } else { token_next_index(s.token_input.clone(), cur) }
+            s.token_cursor = next
+            if !extend { s.token_anchor = next }
+        },
+        .TokenEdge { end, extend } => {
+            let target = if end { s.token_input.len() } else { 0u64 }
+            s.token_cursor = target
+            if !extend { s.token_anchor = target }
+        },
+        .TokenSelectAll => {
+            s.token_anchor = 0u64
+            s.token_cursor = s.token_input.len()
+        },
+        .TokenUndo => {
+            if s.token_undo.len() > 0u64 {
+                let prev = try { s.token_undo.pop()? } catch { _ => return }
+                if s.token_redo.len() < TOKEN_UNDO_LIMIT {
+                    s.token_redo.push(s.token_input.clone())
+                }
+                s.token_input = prev
+                let n = s.token_input.len()
+                s.token_cursor = n
+                s.token_anchor = n
+            }
+        },
+        .TokenRedo => {
+            if s.token_redo.len() > 0u64 {
+                let next = try { s.token_redo.pop()? } catch { _ => return }
+                if s.token_undo.len() < TOKEN_UNDO_LIMIT {
+                    s.token_undo.push(s.token_input.clone())
+                }
+                s.token_input = next
+                let n = s.token_input.len()
+                s.token_cursor = n
+                s.token_anchor = n
+            }
         },
         .TokenPaste => {
             let pasted = token_clipboard_read()
-            let next = token_input_append(s.token_input.clone(), pasted)
+            let (next, cursor) = token_input_insert(s.token_input.clone(), s.token_anchor, s.token_cursor, pasted)
             if next == s.token_input {
                 s.token_notice = "Clipboard has no token characters".clone()
                 s.token_notice_ok = false
             } else {
+                token_push_undo(mut s)
                 s.token_input = next
+                s.token_cursor = cursor
+                s.token_anchor = cursor
                 s.token_notice = ""
                 s.token_notice_ok = true
             }
         },
+        .TokenNoop => (),
         .TokenCancel => {
             s.token_edit_key = ""
-            s.token_input = ""
+            token_clear_edit_state(mut s)
             s.token_notice = ""
             s.token_notice_ok = true
         },
@@ -1793,7 +1980,7 @@ pub fn desktop_update(mut s: DState, move msg: DMsg, mut cmds: ui.Cmds<DMsg>, db
             match persist_secret(s.secrets_path.clone(), name.clone(), value) {
                 .Ok(_) => {
                     s.token_edit_key = ""
-                    s.token_input = ""
+                    token_clear_edit_state(mut s)
                     desk_token_presence(mut s)
                     match load_secrets(s.secrets_path.clone()) {
                         .Ok(loaded) => {
@@ -1830,7 +2017,7 @@ pub fn desktop_update(mut s: DState, move msg: DMsg, mut cmds: ui.Cmds<DMsg>, db
                 .Ok(_) => {
                     if s.token_edit_key == name {
                         s.token_edit_key = ""
-                        s.token_input = ""
+                        token_clear_edit_state(mut s)
                     }
                     desk_token_presence(mut s)
                     match load_secrets(s.secrets_path.clone()) {
@@ -1863,7 +2050,7 @@ pub fn desktop_update(mut s: DState, move msg: DMsg, mut cmds: ui.Cmds<DMsg>, db
             s.confirm_id = .None
             s.source_notice = ""
             s.token_edit_key = ""
-            s.token_input = ""
+            token_clear_edit_state(mut s)
             s.token_notice = ""
             s.token_notice_ok = true
         },

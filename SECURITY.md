@@ -19,7 +19,7 @@ Include the affected version, platform, a minimal description, and steps to repr
 - bloodnews reads API credentials only from environment variables or `<config>/bloodnews/secrets/credentials.toml` (mode `0600` inside a `0700` directory). Tokens are never stored in `config.toml`.
 - The secrets directory must be a real directory and the secrets file must be a regular file with owner-only permissions. Symlinks and looser permissions are rejected or tightened.
 - Secret writes use an owner-only temporary file created at `0600` before content is written.
-- The desktop API-token field is a custom masked input. It renders only bullets, stores the value only in the app state while editing, blocks copy/cut/select-all, and clears the value on save, cancel, close, or successful edit completion.
+- The desktop API-token field renders only bullets in both the visible display and the accessibility text field. It supports caret/selection editing, select-all, paste, delete/backspace, and undo/redo, blocks copy/cut of plaintext, stores the value only in app state while editing, and clears it on save, cancel, close, or successful edit completion.
 - Child processes receive explicit allowlisted environments:
   - Browser openers: desktop/session paths only; no credentials.
   - `gh auth token`: GitHub config paths and runtime paths only.

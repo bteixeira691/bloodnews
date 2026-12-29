@@ -339,7 +339,7 @@ Open **Accounts** (`c`) → **API tokens**, or **Sources → API tokens**:
 - **Set / Change** opens a single-line input whose text is hidden while typing. **Save token** validates the value (single-line printable ASCII, no spaces), writes it atomically to `secrets/credentials.toml` with `0600` permissions, clears the field, and updates the running fetch worker immediately. Press **Refresh** to fetch with the new value. The value is never displayed after saving and never appears in `config.toml`, logs, status messages, or the database.
 - **Clear** removes the value from the secrets file (it does not unset an environment variable).
 - Environment variables take precedence and still override saved file values; the dialog says so when `env` is active.
-- The desktop token field is a custom masked input: it renders only bullets, never stores the token in a native text field, blocks copy/cut/select-all, supports paste (Cmd/Ctrl+V), and clears on save/cancel/close. The stored value is not prefilled or shown.
+- The desktop token field renders only bullets and never places plaintext in the UI field or accessibility value. It supports caret movement (arrows/Home/End), Shift/Home/End selection, select-all, paste (Cmd/Ctrl+V), delete/backspace, and undo/redo (Cmd/Ctrl+Z, Shift+Cmd/Ctrl+Z), while blocking copy/cut. The value is cleared on save/cancel/close and the stored value is not prefilled or shown.
 - X remains off until enabled under Sources or `[sources] x = true`, with `[x] accounts`, `queries`, or `list_ids` configured. Saving a token does not trigger an automatic refresh, so paid X requests are only made when you press Refresh.
 
 You can also edit the private file directly:
