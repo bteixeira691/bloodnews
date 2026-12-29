@@ -36,6 +36,7 @@ jobs:
 
       - name: Check and test
         run: |
+          blood pkg fetch
           blood check --all-errors
           blood test
 
