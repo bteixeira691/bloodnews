@@ -1,14 +1,56 @@
-# bloodnews
+<p align="center">
+  <img src="assets/logo.svg" alt="bloodnews — Fresh AI &amp; software signal, written in Blood." width="720">
+</p>
 
-Native desktop news reader for AI / software / local-AI / coding links: fetches Hacker News, Dev.to, GitHub, daily.dev, Reddit and RSS/Atom feeds (plus an opt-in paid X API source), ranks them by freshness, engagement and topic affinity, reads them in a calm three-pane workspace (with clean article extraction and native lead images), summarizes items or writes a daily brief with an installed AI CLI, saves notes straight into an Obsidian vault with one key, and ships with popular themes plus a Blood easter egg.
+<p align="center">
+  <img alt="CI" src="https://github.com/bteixeira691/bloodnews/actions/workflows/ci.yml/badge.svg">
+  <img alt="Built with Blood 0.0.25" src="https://img.shields.io/badge/Blood-0.0.25-e11d48?style=flat-square">
+  <img alt="macOS 15+ arm64" src="https://img.shields.io/badge/macOS-15%2B%20arm64-0b1220?style=flat-square">
+  <img alt="MIT License" src="https://img.shields.io/badge/license-MIT-2ea043?style=flat-square">
+</p>
 
-Built entirely in [Blood](https://github.com/anomalyco/blood) on the native `pkg/ui` graphics toolkit — native GPU window, layout, typography, dialogs and animations. No browser, no web view, no JavaScript.
+**bloodnews** is a calm, native desktop news reader for AI, software, local-AI and coding links. It fetches Hacker News, Dev.to, GitHub, daily.dev, Reddit and RSS/Atom feeds (plus an opt-in paid X API source), ranks them by freshness, engagement and topic affinity, extracts full articles with native lead images, summarizes items or writes a daily brief with an installed AI CLI, and saves notes straight into an Obsidian vault.
 
-## Run
+Built entirely in [Blood](https://github.com/anomalyco/blood) on the native `pkg/ui` graphics toolkit — GPU window, layout, typography, dialogs and animations. No browser, no web view, no JavaScript.
 
-Requires the Blood toolchain (`blood` on `PATH`; built and verified with 0.0.25).
+## Screenshots
+
+![bloodnews main workspace: ranked feed, source filters, reader with AI summary and extracted article text](docs/images/workspace.png)
+
+*The main workspace: library and source filters on the left, ranked stories in the feed, and the reader with extracted text and an on-demand AI summary on the right. Screenshots use seeded demo data in an isolated `BLOODNEWS_HOME` — no personal data or tokens.*
+
+### Blood theme
+
+![bloodnews in the Blood palette](docs/images/blood-theme.png)
+
+*The Blood easter-egg palette, with the falling/splash drop mark animating in the header.*
+
+### First-run setup
+
+<p align="center">
+  <img src="docs/images/setup.png" alt="bloodnews setup wizard" width="650">
+</p>
+
+*A native six-step setup wizard: vault, AI provider, feeds, optional API tokens and review.*
+
+## Highlights
+
+- **Many sources, one calm feed** — Hacker News, Dev.to, GitHub, daily.dev, Reddit, RSS/Atom feeds, and an explicit opt-in paid X API source. No scraping, no browser session, no hidden network calls.
+- **Ranked for you** — freshness, engagement and topic affinity (AI, Local AI, Coding, Web, Systems, Security, Open Source, DevTools, Hardware, Data), with star bonuses and read penalties.
+- **A real reader** — article extraction strips navigation, cookie banners, footers and related-link rails; headings, lists, quotes, code and native lead images are rendered in the app.
+- **AI when you ask** — summaries and daily briefs use installed local CLIs (`claude`, `gemini`, `opencode`, `codex`); nothing is sent to a model until you press a key.
+- **Obsidian-native** — one key saves a story as Markdown with frontmatter, body, AI summary and source link into your vault.
+- **Fast and local-first** — SQLite cache, bounded feed views, retention pruning, native GPU rendering and a small dependency footprint.
+- **Private by default** — API tokens live in a `0600` secrets file or environment variables, never in `config.toml`; child CLIs run with credentials stripped from their environment.
+
+## Quick start
+
+Requires the [Blood](https://github.com/anomalyco/blood) toolchain (`blood` on `PATH`; built and verified with `0.0.25`).
 
 ```sh
+git clone https://github.com/bteixeira691/bloodnews.git
+cd bloodnews
+blood pkg fetch
 blood build bloodnews.main -o bloodnews
 ./bloodnews
 ```
@@ -22,9 +64,7 @@ scripts/package-macos.sh
 open dist/Bloodnews.app
 ```
 
-The script builds, bundles `Info.plist` + app icon, ad-hoc signs for local use, and writes
-`dist/bloodnews-<version>-macos-<arch>.zip`. For public distribution set a Developer ID
-Application certificate and notarization credentials:
+The script builds, bundles `Info.plist` and the app icon, ad-hoc signs for local use, and writes `dist/bloodnews-<version>-macos-<arch>.zip`. For public distribution, use a Developer ID Application certificate and notarization credentials:
 
 ```sh
 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
@@ -33,10 +73,26 @@ REQUIRE_SIGNED=1 REQUIRE_NOTARIZED=1 \
 scripts/package-macos.sh
 ```
 
-`NOTARY_APPLE_ID` / `NOTARY_TEAM_ID` / `NOTARY_PASSWORD` work instead of `NOTARY_PROFILE`.
-The release binary currently targets macOS 15+ arm64; build on the matching architecture.
+`NOTARY_APPLE_ID` / `NOTARY_TEAM_ID` / `NOTARY_PASSWORD` work instead of `NOTARY_PROFILE`. The release binary currently targets macOS 15+ arm64; build on the matching architecture.
 
-First launch opens the desktop setup wizard. It creates:
+<p align="center">
+  <img src="assets/icon-256.png" alt="bloodnews app icon" width="88">
+</p>
+
+## First-run setup
+
+A native wizard opens before the main window on first launch (or with `./bloodnews --setup`):
+
+1. **Welcome** — overview of what will be configured, with Skip for now.
+2. **Obsidian vault** — editable vault path with live validation (`directory found` / `will be created on finish`); notes go in `<vault>/news`.
+3. **AI provider** — Auto (first installed CLI) or Claude, Gemini, OpenCode / OpenAI · Codex, with installed/not-installed badges. If OpenCode is selected, choose a discovered model or the CLI default.
+4. **Feeds & sources** — toggle Hacker News, Dev.to, GitHub, daily.dev, Reddit, RSS/Atom, and X (Twitter — opt-in paid API).
+5. **API tokens** — shows env/file status (`GITHUB_TOKEN`, `DAILY_DEV_TOKEN`, Reddit client credentials, `X_BEARER_TOKEN`) and the private secrets file path (values are never displayed). After setup, manage tokens in the app from **Accounts → API tokens** or **Sources → API tokens**.
+6. **Review** — confirm all choices; Save & launch writes comment-preserving config, creates vault/notes folders if missing, and opens the main window.
+
+Closing setup cancels launch instead of starting with defaults. If `config.toml` is malformed, start with `./bloodnews --setup`: the bad file is preserved as `config.toml.invalid` and a clean default is restored for the wizard.
+
+### Runtime files
 
 | Path | Purpose |
 | --- | --- |
@@ -46,30 +102,16 @@ First launch opens the desktop setup wizard. It creates:
 | `~/.cache/bloodnews/` | LLM sandbox directory. |
 | SQLite `source_cursors` table | X `since_id` cursors, cached numeric user IDs, and active compliance job state. |
 
-Set `BLOODNEWS_HOME=/some/dir` to relocate all runtime state (config, DB, cache, `secrets/`) for isolated runs. Run `./bloodnews --setup` at any time to reopen the setup wizard.
+Set `BLOODNEWS_HOME=/some/dir` to relocate all runtime state (config, DB, cache, `secrets/`) for isolated runs. Local state directories are tightened to `0700`; DB, WAL and SHM files are `0600`.
 
-## First-run setup
+## Using bloodnews
 
-A native wizard opens before the main window on first launch (or with `--setup`):
+The window has three panes plus a status bar:
 
-1. **Welcome** — overview of what will be configured, with Skip for now.
-2. **Obsidian vault** — editable vault path with live validation (`directory found` / `will be created on finish`); notes go in `<vault>/news`.
-3. **AI provider** — Auto (first installed CLI) or Claude, Gemini, OpenCode / OpenAI · Codex, with installed/not-installed badges.
-4. **OpenCode model** — shown when OpenCode is selected: pick a discovered model or the CLI default.
-5. **Feeds & sources** — toggle Hacker News, Dev.to, GitHub, daily.dev, Reddit, RSS/Atom, and X (Twitter — opt-in paid API).
-6. **API tokens** — shows env/file status (`GITHUB_TOKEN`, `DAILY_DEV_TOKEN`, Reddit client credentials, `X_BEARER_TOKEN`) and the private secrets file path (values are never displayed). After setup, manage tokens in the app from **Accounts → API tokens** or **Sources → API tokens**.
-7. **Review** — confirm all choices; Save & launch writes comment-preserving config, creates vault/notes folders if missing, and opens the main window.
-
-Everything stays changeable later in the main window.
-
-## Desktop app
-
-Three panes plus a status bar, in a native resizable window:
-
-- **Header** — brand, always-visible search box, AI provider/account button, Refresh, Daily brief and `? Help`.
+- **Header** — brand with the animated blood-drop mark, always-visible search box, AI provider/account button, Refresh, Daily brief and `? Help`.
 - **Sidebar** — Library tabs (All / Unread / Starred / Saved with live counts), Sources and Topics filters, Manage sources, a Theme card, and the Obsidian vault card.
-- **Feed** — scrollable ranked stories with source pill, age, unread dot, AI/star/saved markers, title and the opening excerpt of the article (or feed summary). Click a story or press Enter to open it.
-- **Reader** — title, source/author/age/engagement/URL, Save to Obsidian, Star, AI summary/Regenerate, Delete, Open in browser, Reload, plus the GitHub repo browser for GitHub stories. Article text is extracted from the page's main content (site navigation, login menus, cookie banners, footers and related-link rails are stripped), rendered with headings, lists, quotes, code and readable spacing, and the article's lead image is fetched and displayed natively above the body.
+- **Feed** — scrollable ranked stories with source pill, age, unread dot, AI/star/saved markers, title and the opening excerpt of the article (or feed summary). Click a story or press Enter to open it. New stories pulse with a `NEW` badge and arrive with a toast notification.
+- **Reader** — title, source/author/age/engagement/URL, Save to Obsidian, Star, AI summary/Regenerate, Delete, Open in browser, Reload, plus the GitHub repo browser for GitHub stories. Article text is extracted from the page's main content and rendered with headings, lists, quotes, code and readable spacing; the article's lead image is fetched and displayed natively above the body.
 - **Daily brief** — `B` loads today's cached brief or writes a fresh one from the current feed; save it to Obsidian or regenerate.
 - **Repo browser** — `e` or the GitHub repo button opens the repository tree and files through the GitHub API (no clone, nothing written to disk). Click folders/files or use Up/Back/Reload; files show line numbers and monospace code.
 - **Status bar** — colored status message, source-error badge, totals and current AI provider.
@@ -96,7 +138,8 @@ Click **Manage** next to SOURCES in the sidebar (or the source error badge) to o
 - **Add an RSS/Atom feed**: type an optional name and a feed URL (for example `https://simonwillison.net/atom/everything/`), then click **Add feed**. The feed is appended as a `[[rss]]` table in `config.toml` (comments preserved), enabled, and the feed is refreshed immediately.
 - Source changes are saved to config immediately and pushed to the running fetch worker, so no restart is needed. They persist across launches; manual `[[rss]]` entries in `config.toml` also work.
 
-#### Verified tech feeds worth adding
+<details>
+<summary><strong>Verified RSS/Atom feeds worth adding</strong></summary>
 
 All were fetched live on 2026-12-27; plain RSS/Atom needs no credentials.
 
@@ -121,7 +164,10 @@ All were fetched live on 2026-12-27; plain RSS/Atom needs no credentials.
 
 Skip unauthenticated `r/LocalLLaMA` RSS (blocked; the built-in Reddit adapter with OAuth already covers `LocalLLaMA`), VentureBeat (429 automation block), Anthropic/The Batch (no working official RSS), and stale/paywalled feeds such as SemiAnalysis.
 
-### X (Twitter) — opt-in, paid API
+</details>
+
+<details>
+<summary><strong>X (Twitter) — opt-in paid API, behavior and compliance</strong></summary>
 
 X is **off by default** (`[sources] x = false`). bloodnews never scrapes X, never uses Nitter/unofficial APIs, and never logs into a browser session. The official X API is **paid-only for new developers as of 2026**: pay-per-use at about **$0.005 per Post read** and **$0.01 per User lookup**, with a 3M-Post/month self-serve cap and no general free read tier. Each user supplies their own app-only Bearer token and pays their own X bill; never share a token or embed it in a distributed build. Set a spending limit in the X Developer Console.
 
@@ -165,6 +211,8 @@ Validation rejects invalid handles (letters, digits, underscore; max 20), empty/
 - **Deletion**: deleting a saved X story removes its Obsidian note permanently instead of moving it to `.trash`, so X text is not retained locally; the story is tombstoned so refresh does not reinsert it.
 - **Batch compliance**: with X enabled, **Sources → Check X deletions** starts or continues an X Batch Compliance job for all stored X Post IDs. The first click creates the job and uploads IDs; later clicks poll the job and, when complete, download results and remove every Post whose action is `delete` (including its saved note and tombstone). Edited Posts (`rehydrate`) are reported for manual removal/re-save; `scrub_geo` is a no-op because geo data is never stored. Job state is kept locally in `source_cursors` and cleared after completion; X allows one active `tweets` job per app and upload URLs expire after about 15 minutes. This is a manual trigger (not an automatic background schedule); click it periodically while using X.
 - **Display/redistribution**: this is a personal reader. Before distributing an app that displays X content, review X's Display Requirements, Developer Policy and PPU Agreement; do not expose X content as a dataset/API or redistribute it beyond allowed limits.
+
+</details>
 
 ### Themes
 
@@ -238,7 +286,43 @@ Mouse and trackpad scrolling also work in the sidebar, feed, reader, brief, repo
 
 Click the **blood-drop** logo in the header five times (or press `⌥⇧B`) to enter **Blood mode**: the crimson **Blood** palette (also selectable as a saved theme) and a small dialog celebrating that the whole app — layout, GPU rendering, HTTP, SQLite, TOML, native image decoding, AI workers and UI — is compiled from Blood. Press the shortcut/logo again to toggle, choose Back to normal in the dialog, or pick any other theme in the theme picker. In Blood mode the header subtitle changes to “Written in Blood”.
 
-## Secrets
+## Configuration
+
+`config.toml` is created from the default template on first launch. The most useful settings:
+
+```toml
+[vault]
+root = "~/Documents/bloodnews-vault"
+notes_dir = "news"
+
+[app]
+refresh_on_start = true
+max_age_days = 14
+max_items = 500
+retention_days = 90       # unstarred/unsaved items older than this are pruned
+theme = "default"
+
+[sources]
+hackernews = true
+devto = true
+github = true
+dailydev = true
+reddit = true
+rss = true
+x = false                 # opt-in paid API source
+```
+
+From the Sources dialog you can also add RSS/Atom feeds as `[[rss]]` tables:
+
+```toml
+[[rss]]
+name = "simonwillison"
+url = "https://simonwillison.net/atom/everything/"
+```
+
+Feed URLs must use `http://` or `https://` and must not include credentials. Error/status text redacts URL userinfo and query strings; RSS URLs display redacted in the UI.
+
+## Secrets and security
 
 API credentials are **only** read from (in order):
 
@@ -282,7 +366,7 @@ Security rules enforced by the app:
 - OpenCode runs with `--standalone`, a dedicated read-only agent, and an inline deny-all tool policy.
 - Error/status text redacts URL userinfo and query strings; RSS feed URLs display redacted in the UI.
 - Wrapper errors name the key or file only; values are never written to config, logs, status messages, the database, or saved notes.
-- Share the source or binary freely: `.gitignore` excludes local secrets, config, database and `.env*` files. Do not paste real tokens into issues, notes, or screenshots.
+- Share the source freely: `.gitignore` excludes local secrets, config, database, build artifacts and `.env*` files. Do not paste real tokens into issues, notes, or screenshots.
 - AI CLIs (`claude`, `gemini`, `opencode`, `codex`) manage their own accounts/logins; bloodnews never stores their tokens.
 - Local state directories are created/tightened to `0700`, DB/WAL/SHM files to `0600`, and the DB uses WAL with two readers. Unstarred/unsaved items older than `app.retention_days` (default 90) are pruned; saved/starred items are kept.
 - Closing the first-run setup window cancels launch instead of starting with defaults. `./bloodnews --setup` backs up an invalid config to `config.toml.invalid` and restores defaults so setup can recover it.
@@ -291,16 +375,15 @@ Security rules enforced by the app:
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-blood check --all-errors
-blood test
-blood build bloodnews.main -o bloodnews
+scripts/verify.sh
 ```
+
+`scripts/verify.sh` runs `blood pkg fetch`, `blood check --all-errors`, `blood test`, builds `./bloodnews`, and checks `--version`.
 
 Dependencies include the Blood `ui`, `ui.app`, and `motion` packages at lockfile version `v0.0.25` (native GPU UI, dialogs/buttons/spinners, runner loop, spring motion). Tests cover extraction, routing, config/TOML editing, secrets permissions, AI commands, ranking, vault notes, X parsing/cursors/errors/compliance, desktop update logic, headless desktop drawing of every pane/modal, setup wizard logic and worker boundaries. `BLOODNEWS_HOME=/tmp/dir` keeps live verification isolated from your real config, DB and vault.
 
-Dependencies are locked in `package.lock`; CI (`.github/workflows/ci.yml`) installs Blood 0.0.25 from its checksum-verified release archive and runs the checks plus the macOS bundle build. `scripts/verify.sh` runs the local checks.
+Dependencies are locked in `package.lock`; CI (`.github/workflows/ci.yml`) installs Blood 0.0.25 from its checksum-verified release archive, runs `blood pkg fetch`, checks and tests, then builds and uploads the macOS app bundle.
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Third-party and Blood license notices are in
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+MIT — see [LICENSE](LICENSE). Third-party and Blood license notices are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and [licenses/](licenses/).
