@@ -1,0 +1,13 @@
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Known safe fixtures and third-party license metadata"
+paths = [
+  '''(^|/)THIRD-PARTY-NOTICES\.md$''',
+]
+regexes = [
+  '''ghp_real_like_value''',
+  '''ghp_sentinel_token_value''',
+  '''bearer-token-value''',
+]

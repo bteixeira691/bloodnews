@@ -55,7 +55,7 @@ blood build bloodnews.main -o bloodnews
 ./bloodnews
 ```
 
-On macOS the native UI needs Xcode Command Line Tools 16.3 or newer. Linux needs Clang 19+, a Vulkan driver and the `pkg/ui` Linux dependencies; Windows support in `pkg/ui` is experimental.
+**Supported release target:** macOS 15+ arm64, signed and notarized. Linux source builds need Clang 19+, a Vulkan driver and the `pkg/ui` Linux dependencies, but are experimental and not part of the signed release. Windows support in `pkg/ui` is experimental and unsupported.
 
 ### macOS app bundle
 
@@ -64,7 +64,7 @@ scripts/package-macos.sh
 open dist/Bloodnews.app
 ```
 
-The script builds, bundles `Info.plist` and the app icon, ad-hoc signs for local use, and writes `dist/bloodnews-<version>-macos-<arch>.zip`. For public distribution, use a Developer ID Application certificate and notarization credentials:
+The script builds, bundles `Info.plist` and the app icon, ad-hoc signs for local use, and writes `dist/bloodnews-<version>-macos-<arch>.zip`. For public distribution, use a Developer ID Application certificate and notarization credentials (see [docs/release.md](docs/release.md) for the full checklist):
 
 ```sh
 CODESIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
@@ -339,7 +339,7 @@ Open **Accounts** (`c`) → **API tokens**, or **Sources → API tokens**:
 - **Set / Change** opens a single-line input whose text is hidden while typing. **Save token** validates the value (single-line printable ASCII, no spaces), writes it atomically to `secrets/credentials.toml` with `0600` permissions, clears the field, and updates the running fetch worker immediately. Press **Refresh** to fetch with the new value. The value is never displayed after saving and never appears in `config.toml`, logs, status messages, or the database.
 - **Clear** removes the value from the secrets file (it does not unset an environment variable).
 - Environment variables take precedence and still override saved file values; the dialog says so when `env` is active.
-- The input text is masked while typing and cleared on save/cancel; the stored value is not prefilled or shown.
+- The desktop token field is a custom masked input: it renders only bullets, never stores the token in a native text field, blocks copy/cut/select-all, supports paste (Cmd/Ctrl+V), and clears on save/cancel/close. The stored value is not prefilled or shown.
 - X remains off until enabled under Sources or `[sources] x = true`, with `[x] accounts`, `queries`, or `list_ids` configured. Saving a token does not trigger an automatic refresh, so paid X requests are only made when you press Refresh.
 
 You can also edit the private file directly:
@@ -362,8 +362,8 @@ Security rules enforced by the app:
 
 - The secrets directory must be a real directory with no group/other permission bits (`0700`); the file must be a regular file (not a symlink) with no group/other bits (`0600`). Otherwise startup fails with a `chmod` instruction and **no secret is printed**.
 - Secret files are created atomically as owner-only temp files (`0600`) with no world-readable window. Values must be single-line printable ASCII without spaces, so a malformed credential cannot inject headers or newlines.
-- Child processes (`claude`, `gemini`, `opencode`, `codex`, `gh`, browser openers) receive a sanitized environment with bloodnews API credentials and inherited OpenCode config removed. Prompts are delivered on stdin, never argv.
-- OpenCode runs with `--standalone`, a dedicated read-only agent, and an inline deny-all tool policy.
+- Child processes receive explicit allowlisted environments: browser openers get only desktop/session paths; `gh` gets GitHub config/runtime paths; AI CLIs get runtime variables plus known provider/auth variables and never bloodnews credentials, cloud secrets, or inherited OpenCode config/permission overrides. Prompts are delivered on stdin, never argv.
+- OpenCode runs with `--standalone`, a dedicated read-only agent, and an inline deny-all tool policy; only the controlled read-only configuration is added for OpenCode.
 - Error/status text redacts URL userinfo and query strings; RSS feed URLs display redacted in the UI.
 - Wrapper errors name the key or file only; values are never written to config, logs, status messages, the database, or saved notes.
 - Share the source freely: `.gitignore` excludes local secrets, config, database, build artifacts and `.env*` files. Do not paste real tokens into issues, notes, or screenshots.
@@ -382,7 +382,9 @@ scripts/verify.sh
 
 Dependencies include the Blood `ui`, `ui.app`, and `motion` packages at lockfile version `v0.0.25` (native GPU UI, dialogs/buttons/spinners, runner loop, spring motion). Tests cover extraction, routing, config/TOML editing, secrets permissions, AI commands, ranking, vault notes, X parsing/cursors/errors/compliance, desktop update logic, headless desktop drawing of every pane/modal, setup wizard logic and worker boundaries. `BLOODNEWS_HOME=/tmp/dir` keeps live verification isolated from your real config, DB and vault.
 
-Dependencies are locked in `package.lock`; CI (`.github/workflows/ci.yml`) installs Blood 0.0.25 from its checksum-verified release archive, runs `blood pkg fetch`, checks and tests, then builds and uploads the macOS app bundle.
+Dependencies are locked in `package.lock`; CI (`.github/workflows/ci.yml`) pins Node 24-compatible actions to commit SHAs, runs gitleaks over the working tree and git history, installs Blood 0.0.25 from its checksum-verified release archive, runs `blood pkg fetch`, checks and tests, then builds and uploads the macOS app bundle.
+
+See [SECURITY.md](SECURITY.md) for private vulnerability reporting and the secret-handling model, and [docs/release.md](docs/release.md) for the signed/notarized release checklist.
 
 ## License
 
