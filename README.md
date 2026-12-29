@@ -43,7 +43,27 @@ Built entirely in [Blood](https://github.com/anomalyco/blood) on the native `pkg
 - **Fast and local-first** — SQLite cache, bounded feed views, retention pruning, native GPU rendering and a small dependency footprint.
 - **Private by default** — API tokens live in a `0600` secrets file or environment variables, never in `config.toml`; child CLIs run with credentials stripped from their environment.
 
-## Quick start
+## Download and install
+
+### macOS (Apple silicon, macOS 15+)
+
+Download the latest build from the [Releases page](https://github.com/bteixeira691/bloodnews/releases/latest), or run:
+
+```sh
+cd ~/Downloads
+curl -fLO https://github.com/bteixeira691/bloodnews/releases/latest/download/bloodnews-0.1.0-macos-arm64.zip
+curl -fLO https://github.com/bteixeira691/bloodnews/releases/latest/download/SHA256SUMS.txt
+shasum -a 256 -c SHA256SUMS.txt
+unzip bloodnews-0.1.0-macos-arm64.zip
+mv Bloodnews.app /Applications/
+open /Applications/Bloodnews.app
+```
+
+The first launch opens the setup wizard. The current `v0.1.0` build is **ad-hoc signed, not notarized** until an Apple Developer ID and notarization profile are configured. If Gatekeeper warns on first launch, use **Right-click → Open** for `Bloodnews.app`; do not disable Gatekeeper globally. See [docs/release.md](docs/release.md) for the signed/notarized release procedure.
+
+**Supported release target:** macOS 15+ arm64. Linux source builds need Clang 19+, a Vulkan driver and the `pkg/ui` Linux dependencies, but are experimental and not part of the signed release. Windows support in `pkg/ui` is experimental and unsupported.
+
+## Build from source
 
 Requires the [Blood](https://github.com/anomalyco/blood) toolchain (`blood` on `PATH`; built and verified with `0.0.25`).
 
@@ -54,8 +74,6 @@ blood pkg fetch
 blood build bloodnews.main -o bloodnews
 ./bloodnews
 ```
-
-**Supported release target:** macOS 15+ arm64, signed and notarized. Linux source builds need Clang 19+, a Vulkan driver and the `pkg/ui` Linux dependencies, but are experimental and not part of the signed release. Windows support in `pkg/ui` is experimental and unsupported.
 
 ### macOS app bundle
 

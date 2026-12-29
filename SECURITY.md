@@ -4,7 +4,7 @@
 
 | Version | Platform | Support |
 | --- | --- | --- |
-| 0.1.x | macOS 15+ arm64 | Supported, signed/notarized releases |
+| 0.1.x | macOS 15+ arm64 | Supported; current v0.1.0 asset is ad-hoc signed until Developer ID notarization is configured |
 | 0.1.x | Linux | Experimental, unsigned source builds |
 | 0.1.x | Windows | Experimental, unsupported packaging |
 
