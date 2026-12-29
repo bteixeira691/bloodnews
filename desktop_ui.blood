@@ -1,0 +1,3988 @@
+namespace bloodnews
+
+// ---------------------------------------------------------------------------
+// Palette
+// ---------------------------------------------------------------------------
+
+@derive(Copy)
+struct DuiPalette {
+    bg: ui.Color
+    surface: ui.Color
+    feed_bg: ui.Color
+    card: ui.Color
+    field_bg: ui.Color
+    border: ui.Color
+    text: ui.Color
+    bright: ui.Color
+    body: ui.Color
+    muted: ui.Color
+    subtle: ui.Color
+    accent: ui.Color
+    accent_soft: ui.Color
+    ok: ui.Color
+    warn: ui.Color
+    danger: ui.Color
+}
+
+fn dui_palette(theme: str, blood_mode: bool) -> DuiPalette {
+    if blood_mode || theme == "blood" { return dui_palette_blood() }
+    if theme == "tokyo-night" { return dui_palette_tokyo_night() }
+    if theme == "catppuccin-mocha" { return dui_palette_catppuccin_mocha() }
+    if theme == "nord" { return dui_palette_nord() }
+    if theme == "gruvbox" { return dui_palette_gruvbox() }
+    if theme == "dracula" { return dui_palette_dracula() }
+    if theme == "one-dark" { return dui_palette_one_dark() }
+    if theme == "solarized-dark" { return dui_palette_solarized_dark() }
+    return dui_palette_default()
+}
+
+fn dui_palette_default() -> DuiPalette {
+    return DuiPalette {
+        bg: ui.Color.from_rgb(0x0b1018u32, 1.0)
+        surface: ui.Color.from_rgb(0x111722u32, 1.0)
+        feed_bg: ui.Color.from_rgb(0x0d131du32, 1.0)
+        card: ui.Color.from_rgb(0x151d2bu32, 1.0)
+        field_bg: ui.Color.from_rgb(0x0d1420u32, 1.0)
+        border: ui.Color.from_rgb(0x232d40u32, 1.0)
+        text: ui.Color.from_rgb(0xe6ecf5u32, 1.0)
+        bright: ui.Color.from_rgb(0xf7f9fcu32, 1.0)
+        body: ui.Color.from_rgb(0xcfd7e4u32, 1.0)
+        muted: ui.Color.from_rgb(0x97a3b8u32, 1.0)
+        subtle: ui.Color.from_rgb(0x6c788cu32, 1.0)
+        accent: ui.Color.from_rgb(0x4f8cffu32, 1.0)
+        accent_soft: ui.Color.from_rgb(0xcfe0ffu32, 1.0)
+        ok: ui.Color.from_rgb(0x56d364u32, 1.0)
+        warn: ui.Color.from_rgb(0xe3b341u32, 1.0)
+        danger: ui.Color.from_rgb(0xff7b72u32, 1.0)
+    }
+}
+
+fn dui_palette_tokyo_night() -> DuiPalette {
+    return DuiPalette {
+        bg: ui.Color.from_rgb(0x1a1b26u32, 1.0)
+        surface: ui.Color.from_rgb(0x16161eu32, 1.0)
+        feed_bg: ui.Color.from_rgb(0x16161eu32, 1.0)
+        card: ui.Color.from_rgb(0x24283bu32, 1.0)
+        field_bg: ui.Color.from_rgb(0x16161eu32, 1.0)
+        border: ui.Color.from_rgb(0x292e42u32, 1.0)
+        text: ui.Color.from_rgb(0xc0caf5u32, 1.0)
+        bright: ui.Color.from_rgb(0xffffffu32, 1.0)
+        body: ui.Color.from_rgb(0xc0caf5u32, 1.0)
+        muted: ui.Color.from_rgb(0x9aa5ceu32, 1.0)
+        subtle: ui.Color.from_rgb(0x565f89u32, 1.0)
+        accent: ui.Color.from_rgb(0x7aa2f7u32, 1.0)
+        accent_soft: ui.Color.from_rgb(0xd5e1ffu32, 1.0)
+        ok: ui.Color.from_rgb(0x9ece6au32, 1.0)
+        warn: ui.Color.from_rgb(0xe0af68u32, 1.0)
+        danger: ui.Color.from_rgb(0xf7768eu32, 1.0)
+    }
+}
+
+fn dui_palette_catppuccin_mocha() -> DuiPalette {
+    return DuiPalette {
+        bg: ui.Color.from_rgb(0x1e1e2eu32, 1.0)
+        surface: ui.Color.from_rgb(0x181825u32, 1.0)
+        feed_bg: ui.Color.from_rgb(0x181825u32, 1.0)
+        card: ui.Color.from_rgb(0x313244u32, 1.0)
+        field_bg: ui.Color.from_rgb(0x181825u32, 1.0)
+        border: ui.Color.from_rgb(0x45475au32, 1.0)
+        text: ui.Color.from_rgb(0xcdd6f4u32, 1.0)
+        bright: ui.Color.from_rgb(0xf5e0dcu32, 1.0)
+        body: ui.Color.from_rgb(0xcdd6f4u32, 1.0)
+        muted: ui.Color.from_rgb(0xa6adc8u32, 1.0)
+        subtle: ui.Color.from_rgb(0x7f849cu32, 1.0)
+        accent: ui.Color.from_rgb(0x89b4fau32, 1.0)
+        accent_soft: ui.Color.from_rgb(0xb4befe32, 1.0)
+        ok: ui.Color.from_rgb(0xa6e3a1u32, 1.0)
+        warn: ui.Color.from_rgb(0xf9e2afu32, 1.0)
+        danger: ui.Color.from_rgb(0xf38ba8u32, 1.0)
+    }
+}
+
+fn dui_palette_nord() -> DuiPalette {
+    return DuiPalette {
+        bg: ui.Color.from_rgb(0x2e3440u32, 1.0)
+        surface: ui.Color.from_rgb(0x292e39u32, 1.0)
+        feed_bg: ui.Color.from_rgb(0x2b303bu32, 1.0)
+        card: ui.Color.from_rgb(0x3b4252u32, 1.0)
+        field_bg: ui.Color.from_rgb(0x2e3440u32, 1.0)
+        border: ui.Color.from_rgb(0x4c566au32, 1.0)
+        text: ui.Color.from_rgb(0xeceff4u32, 1.0)
+        bright: ui.Color.from_rgb(0xffffffu32, 1.0)
+        body: ui.Color.from_rgb(0xd8dee9u32, 1.0)
+        muted: ui.Color.from_rgb(0xc0c8d6u32, 1.0)
+        subtle: ui.Color.from_rgb(0x7b88a1u32, 1.0)
+        accent: ui.Color.from_rgb(0x88c0d0u32, 1.0)
+        accent_soft: ui.Color.from_rgb(0xd8eef0u32, 1.0)
+        ok: ui.Color.from_rgb(0xa3be8cu32, 1.0)
+        warn: ui.Color.from_rgb(0xebcb8bu32, 1.0)
+        danger: ui.Color.from_rgb(0xbf616au32, 1.0)
+    }
+}
+
+fn dui_palette_gruvbox() -> DuiPalette {
+    return DuiPalette {
+        bg: ui.Color.from_rgb(0x282828u32, 1.0)
+        surface: ui.Color.from_rgb(0x32302fu32, 1.0)
+        feed_bg: ui.Color.from_rgb(0x282828u32, 1.0)
+        card: ui.Color.from_rgb(0x3c3836u32, 1.0)
+        field_bg: ui.Color.from_rgb(0x1d2021u32, 1.0)
+        border: ui.Color.from_rgb(0x504945u32, 1.0)
+        text: ui.Color.from_rgb(0xebdbb2u32, 1.0)
+        bright: ui.Color.from_rgb(0xfbf1c7u32, 1.0)
+        body: ui.Color.from_rgb(0xd5c4a1u32, 1.0)
+        muted: ui.Color.from_rgb(0xbdae93u32, 1.0)
+        subtle: ui.Color.from_rgb(0x928374u32, 1.0)
+        accent: ui.Color.from_rgb(0xfe8019u32, 1.0)
+        accent_soft: ui.Color.from_rgb(0xffd7b0u32, 1.0)
+        ok: ui.Color.from_rgb(0xb8bb26u32, 1.0)
+        warn: ui.Color.from_rgb(0xfabd2fu32, 1.0)
+        danger: ui.Color.from_rgb(0xfb4934u32, 1.0)
+    }
+}
+
+fn dui_palette_dracula() -> DuiPalette {
+    return DuiPalette {
+        bg: ui.Color.from_rgb(0x282a36u32, 1.0)
+        surface: ui.Color.from_rgb(0x21222cu32, 1.0)
+        feed_bg: ui.Color.from_rgb(0x21222cu32, 1.0)
+        card: ui.Color.from_rgb(0x343746u32, 1.0)
+        field_bg: ui.Color.from_rgb(0x1e1f29u32, 1.0)
+        border: ui.Color.from_rgb(0x44475au32, 1.0)
+        text: ui.Color.from_rgb(0xf8f8f2u32, 1.0)
+        bright: ui.Color.from_rgb(0xffffffu32, 1.0)
+        body: ui.Color.from_rgb(0xf8f8f2u32, 1.0)
+        muted: ui.Color.from_rgb(0xbdbdbdu32, 1.0)
+        subtle: ui.Color.from_rgb(0x6272a4u32, 1.0)
+        accent: ui.Color.from_rgb(0xbd93f9u32, 1.0)
+        accent_soft: ui.Color.from_rgb(0xf0e6ffu32, 1.0)
+        ok: ui.Color.from_rgb(0x50fa7bu32, 1.0)
+        warn: ui.Color.from_rgb(0xf1fa8cu32, 1.0)
+        danger: ui.Color.from_rgb(0xff5555u32, 1.0)
+    }
+}
+
+fn dui_palette_one_dark() -> DuiPalette {
+    return DuiPalette {
+        bg: ui.Color.from_rgb(0x282c34u32, 1.0)
+        surface: ui.Color.from_rgb(0x21252bu32, 1.0)
+        feed_bg: ui.Color.from_rgb(0x21252bu32, 1.0)
+        card: ui.Color.from_rgb(0x2c313au32, 1.0)
+        field_bg: ui.Color.from_rgb(0x1e2127u32, 1.0)
+        border: ui.Color.from_rgb(0x3e4451u32, 1.0)
+        text: ui.Color.from_rgb(0xabb2bfu32, 1.0)
+        bright: ui.Color.from_rgb(0xffffffu32, 1.0)
+        body: ui.Color.from_rgb(0xb6bdc8u32, 1.0)
+        muted: ui.Color.from_rgb(0x9da5b4u32, 1.0)
+        subtle: ui.Color.from_rgb(0x5c6370u32, 1.0)
+        accent: ui.Color.from_rgb(0x61afefu32, 1.0)
+        accent_soft: ui.Color.from_rgb(0xd7e8fbu32, 1.0)
+        ok: ui.Color.from_rgb(0x98c379u32, 1.0)
+        warn: ui.Color.from_rgb(0xe5c07bu32, 1.0)
+        danger: ui.Color.from_rgb(0xe06c75u32, 1.0)
+    }
+}
+
+fn dui_palette_solarized_dark() -> DuiPalette {
+    return DuiPalette {
+        bg: ui.Color.from_rgb(0x002b36u32, 1.0)
+        surface: ui.Color.from_rgb(0x073642u32, 1.0)
+        feed_bg: ui.Color.from_rgb(0x002b36u32, 1.0)
+        card: ui.Color.from_rgb(0x0a3f4cu32, 1.0)
+        field_bg: ui.Color.from_rgb(0x00212bu32, 1.0)
+        border: ui.Color.from_rgb(0x1f4b55u32, 1.0)
+        text: ui.Color.from_rgb(0x93a1a1u32, 1.0)
+        bright: ui.Color.from_rgb(0xeee8d5u32, 1.0)
+        body: ui.Color.from_rgb(0x93a1a1u32, 1.0)
+        muted: ui.Color.from_rgb(0x839496u32, 1.0)
+        subtle: ui.Color.from_rgb(0x586e75u32, 1.0)
+        accent: ui.Color.from_rgb(0x268bd2u32, 1.0)
+        accent_soft: ui.Color.from_rgb(0xb3d4ecu32, 1.0)
+        ok: ui.Color.from_rgb(0x859900u32, 1.0)
+        warn: ui.Color.from_rgb(0xb58900u32, 1.0)
+        danger: ui.Color.from_rgb(0xdc322fu32, 1.0)
+    }
+}
+
+fn dui_palette_blood() -> DuiPalette {
+    return DuiPalette {
+        bg: ui.Color.from_rgb(0x130a0cu32, 1.0)
+        surface: ui.Color.from_rgb(0x1b0f13u32, 1.0)
+        feed_bg: ui.Color.from_rgb(0x160b0fu32, 1.0)
+        card: ui.Color.from_rgb(0x24141au32, 1.0)
+        field_bg: ui.Color.from_rgb(0x170b0fu32, 1.0)
+        border: ui.Color.from_rgb(0x3b2028u32, 1.0)
+        text: ui.Color.from_rgb(0xf6e8eau32, 1.0)
+        bright: ui.Color.from_rgb(0xfff6f6u32, 1.0)
+        body: ui.Color.from_rgb(0xe3c8cdu32, 1.0)
+        muted: ui.Color.from_rgb(0xb78d94u32, 1.0)
+        subtle: ui.Color.from_rgb(0x7f5b62u32, 1.0)
+        accent: ui.Color.from_rgb(0xe5484du32, 1.0)
+        accent_soft: ui.Color.from_rgb(0xffc9ccu32, 1.0)
+        ok: ui.Color.from_rgb(0x7ee08cu32, 1.0)
+        warn: ui.Color.from_rgb(0xf0c36au32, 1.0)
+        danger: ui.Color.from_rgb(0xff837au32, 1.0)
+    }
+}
+
+@derive(Copy, Eq)
+enum DuiBtnKind { Primary, Secondary, Ghost, Danger, Ok, Warn }
+
+struct DuiCounts {
+    total: u64 = 0u64
+    unread: u64 = 0u64
+    starred: u64 = 0u64
+    saved: u64 = 0u64
+}
+
+fn dui_counts(items: Vec<ItemView>) -> DuiCounts {
+    let c = DuiCounts {}
+    for iv in items {
+        c.total += 1u64
+        if !iv.item.read { c.unread += 1u64 }
+        if iv.item.starred { c.starred += 1u64 }
+        if iv.item.saved { c.saved += 1u64 }
+    }
+    return c
+}
+
+fn dui_tone_color(p: DuiPalette, tone: Tone) -> ui.Color {
+    match tone {
+        .Normal => return p.muted
+        .Info => return p.accent
+        .Success => return p.ok
+        .Warning => return p.warn
+        .Error => return p.danger
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Text helpers (pure)
+// ---------------------------------------------------------------------------
+
+fn dui_single_line(text: str) -> str {
+    return std.text.join(std.text.split_whitespace(text), " ")
+}
+
+fn dui_clip(text: str, max_chars: u64) -> str {
+    let clean = dui_single_line(text)
+    if max_chars == 0u64 { return "".clone() }
+    let count = 0u64
+    let cut = clean.len()
+    let clipped = false
+    let i = 0u64
+    while i < clean.len() {
+        let b = clean.byte(i)
+        if (b & 192u8) != 128u8 {
+            if count >= max_chars {
+                cut = i
+                clipped = true
+                break
+            }
+            count += 1u64
+        }
+        i += 1u64
+    }
+    if !clipped { return clean }
+    if cut == 0u64 { return "…".clone() }
+    return "${clean[0..cut]}…"
+}
+
+fn dui_filter_name(f: Filter) -> str {
+    match f {
+        .All => return "All stories"
+        .Unread => return "Unread"
+        .Starred => return "Starred"
+        .Saved => return "Saved"
+    }
+}
+
+fn dui_source_name(source: str) -> str {
+    if source == "hackernews" { return "Hacker News".clone() }
+    if source == "devto" { return "Dev.to".clone() }
+    if source == "github" { return "GitHub".clone() }
+    if source == "dailydev" { return "daily.dev".clone() }
+    if source == "reddit" { return "Reddit".clone() }
+    if source == "database" { return "Database".clone() }
+    if source == "x" { return "X (Twitter)".clone() }
+    if source.starts_with("x:list:") { return "X list ${source[7..]}".clone() }
+    if source.starts_with("x:") { return "@${source[2..]}".clone() }
+    if source.starts_with("@") || source.starts_with("x list ") || source.starts_with("x ") { return source.clone() }
+    if source.starts_with("rss:") { return source[4..].clone() }
+    return source.clone()
+}
+
+fn dui_item_source_label(iv: ItemView) -> str {
+    if iv.source_label.is_empty() { return dui_source_name(iv.item.source) }
+    return dui_source_name(iv.source_label)
+}
+
+fn dui_topic_label(topic: str) -> str {
+    if topic == "ai" { return "AI".clone() }
+    if topic == "localai" { return "Local AI".clone() }
+    if topic == "coding" { return "Coding".clone() }
+    if topic == "web" { return "Web".clone() }
+    if topic == "systems" { return "Systems".clone() }
+    if topic == "security" { return "Security".clone() }
+    if topic == "open-source" { return "Open Source".clone() }
+    if topic == "devtools" { return "DevTools".clone() }
+    if topic == "hardware" { return "Hardware".clone() }
+    if topic == "data" { return "Data".clone() }
+    return topic.clone()
+}
+
+fn dui_topic_count(items: Vec<ItemView>, topic: str) -> u64 {
+    let n = 0u64
+    let i = 0u64
+    while i < items.len() {
+        if items[i].item.topics.contains(topic.clone()) { n += 1u64 }
+        i += 1u64
+    }
+    return n
+}
+
+fn dui_rss_count(items: Vec<ItemView>) -> u64 {
+    let n = 0u64
+    let i = 0u64
+    while i < items.len() {
+        if items[i].item.source.starts_with("rss:") { n += 1u64 }
+        i += 1u64
+    }
+    return n
+}
+
+fn dui_x_count(items: Vec<ItemView>) -> u64 {
+    let n = 0u64
+    let i = 0u64
+    while i < items.len() {
+        if source_is_x(items[i].item.source.clone()) { n += 1u64 }
+        i += 1u64
+    }
+    return n
+}
+
+fn dui_source_enabled(cfg: Config, source_id: str) -> bool {
+    if source_id == "hackernews" { return cfg.hackernews }
+    if source_id == "devto" { return cfg.devto }
+    if source_id == "github" { return cfg.github }
+    if source_id == "dailydev" { return cfg.dailydev }
+    if source_id == "reddit" { return cfg.reddit }
+    if source_id == "rss" { return cfg.rss }
+    if source_id == "x" { return cfg.x.enabled }
+    return false
+}
+
+fn dui_find_source_status(ui: UiState, source: str) -> Option<SourceStatus> {
+    let i = 0u64
+    while i < ui.statuses.len() {
+        if ui.statuses[i].source == source {
+            return .Some(SourceStatus {
+                source: ui.statuses[i].source.clone(),
+                ok: ui.statuses[i].ok,
+                message: ui.statuses[i].message.clone(),
+            })
+        }
+        i += 1u64
+    }
+    if source.starts_with("rss:") {
+        let j = 0u64
+        while j < ui.statuses.len() {
+            if ui.statuses[j].source == "rss" {
+                if !ui.statuses[j].ok {
+                    if ui.statuses[j].message.contains(source.clone()) {
+                        return .Some(SourceStatus {
+                            source: source.clone(),
+                            ok: false,
+                            message: ui.statuses[j].message.clone(),
+                        })
+                    }
+                } else {
+                    return .Some(SourceStatus {
+                        source: source.clone(),
+                        ok: true,
+                        message: ui.statuses[j].message.clone(),
+                    })
+                }
+            }
+            j += 1u64
+        }
+    }
+    if source == "x" || source.starts_with("x:") {
+        let j = 0u64
+        while j < ui.statuses.len() {
+            if ui.statuses[j].source == "x" {
+                return .Some(SourceStatus {
+                    source: source.clone(),
+                    ok: ui.statuses[j].ok,
+                    message: ui.statuses[j].message.clone(),
+                })
+            }
+            j += 1u64
+        }
+    }
+    return .None
+}
+
+fn dui_feed_error(statuses: Vec<SourceStatus>, name: str) -> str {
+    let direct = "rss:${name}"
+    let needle = "rss:${name}:"
+    let i = 0u64
+    while i < statuses.len() {
+        if !statuses[i].ok && (statuses[i].source == direct.clone() || statuses[i].message.contains(needle.clone())) {
+            return statuses[i].message.clone()
+        }
+        i += 1u64
+    }
+    return "".clone()
+}
+
+@derive(Copy, Eq)
+pub enum DuiSideKind { Tab, Source, Topic }
+
+pub struct DuiSideAction {
+    pub kind: DuiSideKind = DuiSideKind.Tab
+    pub filter: Filter = Filter.All
+    pub value: str = ""
+}
+
+pub const SIDEBAR_FIXED_CHROME: f32 = 487.3
+pub const SIDEBAR_ROW_GAP: f32 = 2.0
+pub const SIDEBAR_TARGET_ROW_HEIGHT: f32 = 26.0
+pub const SIDEBAR_MIN_ROW_HEIGHT: f32 = 20.0
+
+pub fn dui_sidebar_available_height(window_h: f32) -> f32 {
+    let h = if std.f32.is_finite(window_h) && window_h > 0.0 { window_h } else { 860.0 }
+    let avail = h - SIDEBAR_FIXED_CHROME
+    if avail < SIDEBAR_MIN_ROW_HEIGHT { return SIDEBAR_MIN_ROW_HEIGHT }
+    return avail
+}
+
+pub fn dui_sidebar_visible_rows(window_h: f32) -> u64 {
+    let avail = dui_sidebar_available_height(window_h)
+    let pitch = SIDEBAR_TARGET_ROW_HEIGHT + SIDEBAR_ROW_GAP
+    let count = (avail / pitch + 0.5).to_u64()
+    if count < 1u64 { return 1u64 }
+    return count
+}
+
+pub fn dui_sidebar_actions(state: DState) -> Vec<DuiSideAction> {
+    let out = Vec.with_capacity<DuiSideAction>(32u64)
+    out.push(DuiSideAction { kind: .Tab, filter: Filter.All })
+    out.push(DuiSideAction { kind: .Tab, filter: Filter.Unread })
+    out.push(DuiSideAction { kind: .Tab, filter: Filter.Starred })
+    out.push(DuiSideAction { kind: .Tab, filter: Filter.Saved })
+    out.push(DuiSideAction { kind: .Source, value: "".clone() })
+    for src in dui_sidebar_sources(state) {
+        out.push(DuiSideAction { kind: .Source, value: src.clone() })
+    }
+    out.push(DuiSideAction { kind: .Topic, value: "".clone() })
+    for topic in dui_sidebar_topics(state) {
+        out.push(DuiSideAction { kind: .Topic, value: topic.clone() })
+    }
+    return out
+}
+
+/// Total rows in the scrollable sidebar region, including the two section headers.
+pub fn dui_sidebar_scroll_rows(state: DState) -> u64 {
+    let n = dui_sidebar_actions(state).len()
+    if n <= 4u64 { return 2u64 }
+    return 2u64 + (n - 4u64)
+}
+
+/// Scrollable region row index for a sidebar action index.
+pub fn dui_sidebar_scroll_row(state: DState, action_ix: u64) -> u64 {
+    if action_ix < 4u64 { return 0u64 }
+    let sources = dui_sidebar_sources(state)
+    let topic_start = 5u64 + sources.len()
+    let row = 1u64 + (action_ix - 4u64)
+    if action_ix >= topic_start { return row + 1u64 }
+    return row
+}
+
+fn dui_sidebar_sources(state: DState) -> Vec<str> {
+    let out = Vec.with_capacity<str>(32u64)
+    for id in ["hackernews", "devto", "github", "dailydev", "reddit", "x"] {
+        out.push(id.clone())
+    }
+    let xai = 0u64
+    while xai < state.cfg.x.accounts.len() {
+        let sid = "x:${state.cfg.x.accounts[xai]}"
+        if !out.contains(sid.clone()) { out.push(sid) }
+        xai += 1u64
+    }
+    let xli = 0u64
+    while xli < state.cfg.x.list_ids.len() {
+        let sid = "x:list:${state.cfg.x.list_ids[xli]}"
+        if !out.contains(sid.clone()) { out.push(sid) }
+        xli += 1u64
+    }
+    let fi = 0u64
+    while fi < state.cfg.rss_feeds.len() {
+        let sid = "rss:${state.cfg.rss_feeds[fi].name}"
+        if !out.contains(sid.clone()) { out.push(sid) }
+        fi += 1u64
+    }
+    let ii = 0u64
+    while ii < state.ui.items.len() {
+        let sid = state.ui.items[ii].item.source.clone()
+        if !sid.is_empty() && !out.contains(sid.clone()) { out.push(sid) }
+        ii += 1u64
+    }
+    let si = 0u64
+    while si < state.ui.statuses.len() {
+        let sid = state.ui.statuses[si].source.clone()
+        if !sid.is_empty() && sid != "rss" && sid != "database" && !out.contains(sid.clone()) { out.push(sid) }
+        si += 1u64
+    }
+    return out
+}
+
+fn dui_sidebar_topics(state: DState) -> Vec<str> {
+    let out = all_topics()
+    let i = 0u64
+    while i < state.ui.items.len() {
+        let ti = 0u64
+        while ti < state.ui.items[i].item.topics.len() {
+            let t = state.ui.items[i].item.topics[ti].clone()
+            if !out.contains(t.clone()) { out.push(t) }
+            ti += 1u64
+        }
+        i += 1u64
+    }
+    return out
+}
+
+fn dui_source_modal_sub(state: DState, source_id: str, enabled: bool) -> str {
+    let count = if source_id == "rss" {
+        dui_rss_count(state.ui.items)
+    } else if source_id == "x" {
+        dui_x_count(state.ui.items)
+    } else {
+        dui_count_source(state.ui.items, source_id.clone())
+    }
+    let count_txt = if count == 1u64 { "1 story".clone() } else { "${count} stories".clone() }
+    let st_opt = dui_find_source_status(state.ui, source_id.clone())
+    if source_id == "rss" {
+        let feeds = state.cfg.rss_feeds.len()
+        let feeds_txt = if feeds == 1u64 { "1 feed".clone() } else { "${feeds} feeds".clone() }
+        match st_opt {
+            .Some(st) => return "${feeds_txt} · ${dui_clip(st.message, 36)}".clone(),
+            .None => return "${feeds_txt} · ${count_txt}".clone(),
+        }
+    }
+    if source_id == "x" {
+        match st_opt {
+            .Some(st) => return "${count_txt} · ${dui_clip(st.message, 36)}".clone(),
+            .None => return "${count_txt} · opt-in paid API · config [x]".clone(),
+        }
+    }
+    match st_opt {
+        .Some(st) => return "${count_txt} · ${dui_clip(st.message, 40)}".clone(),
+        .None => {
+            if enabled { return "${count_txt} · Not refreshed yet".clone() }
+            return "${count_txt} · Disabled".clone()
+        },
+    }
+}
+
+fn dui_filter_chip(mut v: ui.View<DMsg>, p: DuiPalette, key: str, label: str, move msg: DMsg) {
+    let chip_st = v.style(ui.Style {
+        bg: .Some(p.accent.with_alpha(0.18))
+        hover_bg: .Some(p.accent.with_alpha(0.28))
+        border_w: 1.0
+        border: .Some(p.accent.with_alpha(0.4))
+        radius: 99.0
+        corners: .Capsule
+        pad: ui.Insets.xy(8.0, 3.0)
+    })
+    let chip_txt = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+        color: .Some(p.accent_soft)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, style: chip_st }, |mut v| {
+        v.on_click(move msg)
+        v.text("label", label, chip_txt)
+    })
+}
+
+fn dui_count_source(items: Vec<ItemView>, source: str) -> u64 {
+    let n = 0u64
+    for iv in items {
+        if iv.item.source == source { n += 1u64 }
+    }
+    return n
+}
+
+fn dui_find_index(ui: UiState, id_opt: Option<u64>) -> Option<u64> {
+    if id_opt is .Some(id) { return index_of_item(ui, id) }
+    return .None
+}
+
+fn dui_path_base(path: str) -> str {
+    let cut = 0u64
+    let i = 0u64
+    while i < path.len() {
+        if path.byte(i) == '/' { cut = i + 1u64 }
+        i += 1u64
+    }
+    return path[cut..].clone()
+}
+
+fn dui_size(n: u64) -> str {
+    if n < 1024u64 { return "${n} B" }
+    let kb = n / 1024u64
+    if kb < 1024u64 { return "${kb} KB" }
+    let tenths = n / 104857u64
+    return "${tenths / 10u64}.${tenths % 10u64} MB"
+}
+
+fn dui_is_rule(s: str) -> bool {
+    if s.len() < 3u64 { return false }
+    let ch = s.byte(0u64)
+    if ch != '-' && ch != '*' && ch != '_' { return false }
+    let i = 1u64
+    while i < s.len() {
+        if s.byte(i) != ch { return false }
+        i += 1u64
+    }
+    return true
+}
+
+// ---------------------------------------------------------------------------
+// Shared style helpers
+// ---------------------------------------------------------------------------
+
+fn dui_hdiv(mut v: ui.View<DMsg>, p: DuiPalette) {
+    let st = v.style(ui.Style { bg: .Some(p.border) })
+    v.rect("hdiv", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st })
+    v.decorative()
+}
+
+fn dui_vdiv(mut v: ui.View<DMsg>, p: DuiPalette) {
+    let st = v.style(ui.Style { bg: .Some(p.border) })
+    v.rect("vdiv", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: st })
+    v.decorative()
+}
+
+fn dui_section_label(mut v: ui.View<DMsg>, p: DuiPalette, key: str, label: str) {
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD)
+        color: .Some(p.subtle)
+    })
+    v.text(key, label, st)
+}
+
+fn dui_pill(mut v: ui.View<DMsg>, p: DuiPalette, key: str, label: str, fg: ui.Color, bg: ui.Color) {
+    let _ = p
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        radius: 99.0
+        corners: .Capsule
+        pad: ui.Insets.xy(7.0, 2.0)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, style: st }, |mut v| {
+        let t = v.style(ui.Style {
+            font: ui.Font.sized(10.5, ui.FACE_MEDIUM)
+            color: .Some(fg)
+        })
+        v.text("label", label, t)
+    })
+}
+
+fn dui_dot(mut v: ui.View<DMsg>, p: DuiPalette, key: str, color: ui.Color, size: f32) {
+    let _ = p
+    let st = v.style(ui.Style { bg: .Some(color), radius: 99.0, corners: .Circle })
+    v.rect(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: st })
+    v.decorative()
+}
+
+/// Indeterminate sliding loading rail drawn on GPU `Paint` frames.
+pub fn dui_paint_loading_rail(mut c: ui.canvas.Ctx, w: f32, h: f32, track: ui.Color, ink: ui.Color) {
+    let width = if std.f32.is_finite(w) && w > 4.0 { w } else { 0.0 }
+    let height = if std.f32.is_finite(h) && h > 0.0 { h } else { 4.0 }
+    if width <= 0.0 { return }
+    let y = height * 0.5
+    let a = ui.canvas.Pt.new(1.5, y)
+    let b = ui.canvas.Pt.new(width - 1.5, y)
+    c.line(a, b, ui.canvas.StrokeStyle { width: 2.0, ink: track, caps: ui.CAP_ROUND })
+    let window = if width >= 100.0 { 0.24 } else { 0.42 }
+    c.line(a, b, ui.canvas.StrokeStyle {
+        width: 2.5
+        ink
+        s0: 0.0
+        s1: window
+        caps: ui.CAP_ROUND
+        drift: ui.canvas.Drift.Slide { period_ns: 1_150_000_000u64 }
+    })
+}
+
+/// Breathing ring used for active pulses such as loading state or new stories.
+pub fn dui_paint_pulse(mut c: ui.canvas.Ctx, w: f32, h: f32, ink: ui.Color) {
+    let side = std.num.min<f32>(w, h)
+    if !std.f32.is_finite(side) || side <= 2.0 { return }
+    let center = ui.canvas.Pt.new(w * 0.5, h * 0.5)
+    let radius = std.num.max<f32>(0.5, side * 0.5 - 1.5)
+    c.arc(center, radius, 0.0, 6.2831853, ui.canvas.StrokeStyle {
+        width: std.num.max<f32>(1.5, side * 0.14)
+        ink
+        caps: ui.CAP_ROUND
+        drift: ui.canvas.Drift.Breathe { period_ns: 1_500_000_000u64, low: 0.25 }
+    })
+}
+
+fn dui_loading_rail(mut v: ui.View<DMsg>, p: DuiPalette, key: str, width: f32) {
+    v.canvas(key, ui.Size { w: width, h: 4.0 }, |mut c, _| { dui_paint_loading_rail(mut c, width, 4.0, p.text.with_alpha(0.12), p.accent) })
+    v.decorative()
+}
+
+fn dui_pulse_dot(mut v: ui.View<DMsg>, p: DuiPalette, key: str, color: ui.Color, size: f32) {
+    let _ = p
+    v.canvas(key, ui.Size { w: size, h: size }, |mut c, _| { dui_paint_pulse(mut c, size, size, color) })
+    v.decorative()
+}
+
+fn dui_skeleton_bar(mut v: ui.View<DMsg>, p: DuiPalette, key: str, width: f32, height: f32) {
+    let st = v.style(ui.Style { bg: .Some(p.border.with_alpha(0.8)), radius: 4.0 })
+    if width > 0.0 {
+        v.rect(key, ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style: st })
+    } else {
+        v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: height }, style: st })
+    }
+    v.decorative()
+}
+
+fn dui_skeleton_lines(mut v: ui.View<DMsg>, p: DuiPalette, key: str, count: u64, max_w: f32) {
+    if count == 0u64 { return }
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }, |mut v| {
+        for i in 0..count {
+            let f = if i == 0u64 { 1.0 } else if i == 1u64 { 0.74 } else if i == 2u64 { 0.88 } else { 0.62 }
+            dui_skeleton_bar(mut v, p, "line_${i}", max_w * f, 11.0)
+        }
+        dui_loading_rail(mut v, p, "rail", max_w)
+    })
+}
+
+fn dui_skeleton_story(mut v: ui.View<DMsg>, p: DuiPalette, key: str) {
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.card)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 9.0
+        pad: ui.Insets.all(12.0)
+        fade_enter: true
+        enter_dy: 8.0
+        animate: true
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: card_st }, |mut v| {
+        dui_skeleton_bar(mut v, p, "src", 78.0, 9.0)
+        dui_skeleton_bar(mut v, p, "title", 300.0, 12.0)
+        dui_skeleton_bar(mut v, p, "line", 0.0, 10.0)
+        dui_loading_rail(mut v, p, "rail", 260.0)
+    })
+}
+
+priv fn dui_drop_smooth(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let span = edge1 - edge0
+    if !(span > 0.0) { return if x >= edge1 { 1.0 } else { 0.0 } }
+    let t = ui.clamp01((x - edge0) / span)
+    return t * t * (3.0 - 2.0 * t)
+}
+
+priv fn dui_paint_drop_shape_xy(mut c: ui.canvas.Ctx, cx: f32, cy: f32, sx: f32, sy: f32, ink: ui.Color, top_steps: u64, round_steps: u64) {
+    if !std.f32.is_finite(sx) || !std.f32.is_finite(sy) || sx <= 0.0 || sy <= 0.0 || top_steps == 0u64 || round_steps == 0u64 { return }
+    let top_cy = cy + (317.47 - 522.73) * sy
+    let top_xr = 20.0 * sx
+    let top_yr = 20.0 * sy
+    let top_a0 = 3.67128755
+    let top_a1 = 5.75349041
+    let big_cy = cy + (589.99 - 522.73) * sy
+    let center = ui.canvas.Pt.new(cx, big_cy)
+    let first = ui.canvas.Pt.new(cx + top_xr * std.f32.cos(top_a0), top_cy + top_yr * std.f32.sin(top_a0))
+    let prev = first
+    for i in 1..(top_steps + 1u64) {
+        let t = i.to_f32() / top_steps.to_f32()
+        let a = top_a0 + (top_a1 - top_a0) * t
+        let p = ui.canvas.Pt.new(cx + top_xr * std.f32.cos(a), top_cy + top_yr * std.f32.sin(a))
+        c.tri_solid(center, prev, p, ink, 0u32)
+        prev = p
+    }
+    let big_xr = 158.0 * sx
+    let big_yr = 158.0 * sy
+    let big_a0 = 5.75223144
+    let sweep = 4.20350039
+    let r2 = ui.canvas.Pt.new(cx + big_xr * std.f32.cos(big_a0), big_cy + big_yr * std.f32.sin(big_a0))
+    c.tri_solid(center, prev, r2, ink, 0u32)
+    prev = r2
+    for i in 1..(round_steps + 1u64) {
+        let t = i.to_f32() / round_steps.to_f32()
+        let a = big_a0 + sweep * t
+        let p = ui.canvas.Pt.new(cx + big_xr * std.f32.cos(a), big_cy + big_yr * std.f32.sin(a))
+        c.tri_solid(center, prev, p, ink, 0u32)
+        prev = p
+    }
+    c.tri_solid(center, prev, first, ink, 0u32)
+}
+
+/// Emits the Blood drop shape centered at `(cx, cy)` with scale `s` (points per source unit).
+pub fn dui_paint_drop_shape(mut c: ui.canvas.Ctx, cx: f32, cy: f32, s: f32, ink: ui.Color, top_steps: u64, round_steps: u64) {
+    dui_paint_drop_shape_xy(mut c, cx, cy, s, s, ink, top_steps, round_steps)
+}
+
+/// Filled Blood-language drop mark, fitted into a `w` by `h` canvas box.
+pub fn dui_paint_blood_drop(mut c: ui.canvas.Ctx, w: f32, h: f32) {
+    let pad = 2.0
+    let avail_w = if w > pad * 2.0 { w - pad * 2.0 } else { 1.0 }
+    let avail_h = if h > pad * 2.0 { h - pad * 2.0 } else { 1.0 }
+    let sx = avail_w / 316.0
+    let sy = avail_h / 450.52
+    let s = if sx < sy { sx } else { sy }
+    let ink = ui.Color.from_rgb(0xdc1f3au32, 1.0)
+    dui_paint_drop_shape(mut c, w * 0.5, h * 0.5, s, ink, 6u64, 24u64)
+}
+
+pub const DUI_DROP_ANIM_HEIGHT_FRAC: f32 = 0.60
+pub const DUI_DROP_ANIM_GROUND_FRAC: f32 = 0.84
+
+priv const DUI_DROP_ANIM_IMPACT_P: f32 = 0.46
+priv const DUI_DROP_ANIM_FALL_TOP_MARGIN_FRAC: f32 = 0.09
+priv const DUI_DROP_ANIM_FALL_START_SCALE: f32 = 0.84
+priv const DUI_DROP_ANIM_FALL_END_SCALE: f32 = 0.96
+priv const DUI_DROP_ANIM_RIPPLE_MAX_FRAC: f32 = 0.32
+priv const DUI_DROP_ANIM_RIPPLE_FLATTEN: f32 = 0.22
+priv const DUI_DROP_ANIM_DROP_STEPS_TOP: u64 = 5u64
+priv const DUI_DROP_ANIM_DROP_STEPS_ROUND: u64 = 16u64
+
+/// Height in points of the animated drop shape for a square canvas of `side` points.
+pub fn dui_drop_anim_shape_height(side: f32) -> f32 {
+    if !std.f32.is_finite(side) || side <= 0.0 { return 0.0 }
+    return side * DUI_DROP_ANIM_HEIGHT_FRAC
+}
+
+priv fn dui_paint_ripple(mut c: ui.canvas.Ctx, cx: f32, ground_y: f32, rx: f32, ry: f32, width: f32, ink: ui.Color) {
+    if !(rx > 0.6) || !(ry > 0.1) { return }
+    let st = ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND }
+    let right = ui.canvas.Pt.new(cx + rx, ground_y)
+    let bottom = ui.canvas.Pt.new(cx, ground_y + ry)
+    let left = ui.canvas.Pt.new(cx - rx, ground_y)
+    let top = ui.canvas.Pt.new(cx, ground_y - ry)
+    c.quad_bezier(right, ui.canvas.Pt.new(cx + rx, ground_y + ry), bottom, st)
+    c.quad_bezier(bottom, ui.canvas.Pt.new(cx - rx, ground_y + ry), left, st)
+    c.quad_bezier(left, ui.canvas.Pt.new(cx - rx, ground_y - ry), top, st)
+    c.quad_bezier(top, ui.canvas.Pt.new(cx + rx, ground_y - ry), right, st)
+}
+
+priv fn dui_paint_ripples(mut c: ui.canvas.Ctx, cx: f32, ground_y: f32, side: f32, sp: f32, ink: ui.Color) {
+    let delays: [f32; 3] = [0.0, 0.12, 0.24]
+    let alphas: [f32; 3] = [0.72, 0.52, 0.38]
+    let widths: [f32; 3] = [1.5, 1.15, 0.9]
+    let max_rx = side * DUI_DROP_ANIM_RIPPLE_MAX_FRAC
+    for i in 0..3u64 {
+        let span = 1.0 - delays[i]
+        let t = if span > 0.0 { ui.clamp01((sp - delays[i]) / span) } else { 1.0 }
+        let grow = 1.0 - (1.0 - t) * (1.0 - t)
+        let rx = max_rx * grow
+        let ry = rx * DUI_DROP_ANIM_RIPPLE_FLATTEN
+        let alpha = alphas[i] * (1.0 - 0.72 * t)
+        dui_paint_ripple(mut c, cx, ground_y, rx, ry, widths[i], ink.with_alpha(alpha))
+    }
+}
+
+priv fn dui_paint_impact_puddle(mut c: ui.canvas.Ctx, cx: f32, ground_y: f32, base_s: f32, sp: f32, ink: ui.Color) {
+    let flat = 1.0 - (1.0 - sp) * (1.0 - sp)
+    let scale = base_s * DUI_DROP_ANIM_FALL_END_SCALE
+    let sx = scale * (1.20 + 0.28 * flat)
+    let sy = scale * (0.76 - 0.46 * flat)
+    let cy = ground_y - 225.26 * sy
+    let alpha = 1.0 - 0.32 * flat
+    dui_paint_drop_shape_xy(mut c, cx, cy, sx, sy, ink.with_alpha(alpha), DUI_DROP_ANIM_DROP_STEPS_TOP, DUI_DROP_ANIM_DROP_STEPS_ROUND)
+}
+
+priv fn dui_paint_crown(mut c: ui.canvas.Ctx, cx: f32, ground_y: f32, side: f32, sp: f32, ink: ui.Color) {
+    let bases: [f32; 5] = [-0.26, -0.13, 0.0, 0.13, 0.26]
+    let tilts: [f32; 5] = [-0.07, -0.035, 0.0, 0.035, 0.07]
+    let heights: [f32; 5] = [0.21, 0.27, 0.31, 0.27, 0.21]
+    let delays: [f32; 5] = [0.0, 0.04, 0.08, 0.04, 0.0]
+    for i in 0..5u64 {
+        let span = 1.0 - delays[i]
+        let u = if span > 0.0 { ui.clamp01((sp - delays[i]) / span) } else { 1.0 }
+        let env = 4.0 * u * (1.0 - u)
+        if env <= 0.03 { continue }
+        let base_x = cx + bases[i] * side
+        let h = side * heights[i] * env
+        let bend = tilts[i] * side * env
+        let mid_x = base_x + bend * 0.42
+        let mid_y = ground_y - h * 0.55
+        let tip = ui.canvas.Pt.new(base_x + bend, ground_y - h)
+        let w0 = side * 0.032 * (0.45 + 0.55 * env)
+        let w1 = w0 * 0.58
+        let bl = ui.canvas.Pt.new(base_x - w0, ground_y)
+        let br = ui.canvas.Pt.new(base_x + w0, ground_y)
+        let ml = ui.canvas.Pt.new(mid_x - w1, mid_y)
+        let mr = ui.canvas.Pt.new(mid_x + w1, mid_y)
+        let jet_ink = ink.with_alpha(0.92 * env)
+        c.tri_solid(bl, br, mr, jet_ink, 0u32)
+        c.tri_solid(bl, mr, ml, jet_ink, 0u32)
+        c.tri_solid(ml, mr, tip, jet_ink, 0u32)
+    }
+}
+
+priv fn dui_paint_ballistic_droplet(mut c: ui.canvas.Ctx, cx: f32, ground_y: f32, side: f32, base_s: f32, launch_frac: f32, travel_frac: f32, rise_frac: f32, size_frac: f32, delay: f32, sp: f32, ink: ui.Color) {
+    let span = 1.0 - delay
+    if !(span > 0.0) { return }
+    let u = ui.clamp01((sp - delay) / span)
+    let appear = dui_drop_smooth(0.0, 0.12, u) * (1.0 - dui_drop_smooth(0.84, 1.0, u))
+    if appear <= 0.02 { return }
+    let x = cx + (launch_frac + travel_frac * u) * side
+    let flight = 4.0 * u * (1.0 - u)
+    let y = ground_y - side * 0.03 - side * rise_frac * flight
+    let size = base_s * size_frac * (1.0 - 0.45 * u) * (0.55 + 0.45 * appear)
+    let stretch = 1.0 + 0.22 * (1.0 - flight)
+    let alpha = (0.96 - 0.35 * u) * appear
+    dui_paint_drop_shape_xy(mut c, x, y, size, size * stretch, ink.with_alpha(alpha), 2u64, 6u64)
+}
+
+priv fn dui_paint_splash_droplets(mut c: ui.canvas.Ctx, cx: f32, ground_y: f32, side: f32, base_s: f32, sp: f32, ink: ui.Color) {
+    let launches: [f32; 5] = [-0.22, -0.11, 0.0, 0.11, 0.22]
+    let travels: [f32; 5] = [-0.13, -0.06, 0.015, 0.06, 0.13]
+    let rises: [f32; 5] = [0.21, 0.29, 0.33, 0.28, 0.22]
+    let sizes: [f32; 5] = [0.25, 0.23, 0.25, 0.23, 0.25]
+    let delays: [f32; 5] = [0.02, 0.06, 0.09, 0.05, 0.0]
+    for i in 0..5u64 {
+        dui_paint_ballistic_droplet(
+            mut c, cx, ground_y, side, base_s,
+            launches[i], travels[i], rises[i], sizes[i], delays[i], sp, ink,
+        )
+    }
+}
+
+priv fn dui_paint_falling_drop(mut c: ui.canvas.Ctx, w: f32, h: f32, side: f32, base_s: f32, q: f32, ink: ui.Color) {
+    let ground_y = h * DUI_DROP_ANIM_GROUND_FRAC
+    let stretch = std.f32.sin(std.f32.PI * q)
+    let squash = dui_drop_smooth(0.78, 1.0, q)
+    let scale = base_s * (DUI_DROP_ANIM_FALL_START_SCALE + (DUI_DROP_ANIM_FALL_END_SCALE - DUI_DROP_ANIM_FALL_START_SCALE) * q)
+    let sx = scale * (1.0 - 0.06 * stretch) * (1.0 + 0.20 * squash)
+    let sy = scale * (1.0 + 0.10 * stretch) * (1.0 - 0.24 * squash)
+    let top_cy = side * DUI_DROP_ANIM_FALL_TOP_MARGIN_FRAC + 225.26 * (base_s * DUI_DROP_ANIM_FALL_START_SCALE)
+    let impact_cy = ground_y - 225.26 * (base_s * DUI_DROP_ANIM_FALL_END_SCALE * 0.76)
+    let cy = top_cy + (impact_cy - top_cy) * (q * q)
+    let wobble = std.f32.sin(std.f32.PI * q) * side * 0.022 * (1.0 - q)
+    dui_paint_drop_shape_xy(mut c, w * 0.5 + wobble, cy, sx, sy, ink, DUI_DROP_ANIM_DROP_STEPS_TOP, DUI_DROP_ANIM_DROP_STEPS_ROUND)
+}
+
+/// Falling drop, impact splash, and reverse playback driven by `progress` in `[0, 1]`.
+pub fn dui_paint_blood_drop_anim(mut c: ui.canvas.Ctx, w: f32, h: f32, progress: f32) {
+    if !std.f32.is_finite(w) || !std.f32.is_finite(h) || !(w > 8.0 && h > 8.0) { return }
+    let p = ui.clamp01(progress)
+    let ink = ui.Color.from_rgb(0xdc1f3au32, 1.0)
+    let side = std.num.min<f32>(w, h)
+    let base_s = dui_drop_anim_shape_height(side) / 450.52
+    if p < DUI_DROP_ANIM_IMPACT_P {
+        let q = p / DUI_DROP_ANIM_IMPACT_P
+        dui_paint_falling_drop(mut c, w, h, side, base_s, q, ink)
+        return
+    }
+    let sp = (p - DUI_DROP_ANIM_IMPACT_P) / (1.0 - DUI_DROP_ANIM_IMPACT_P)
+    let cx = w * 0.5
+    let ground_y = h * DUI_DROP_ANIM_GROUND_FRAC
+    dui_paint_ripples(mut c, cx, ground_y, side, sp, ink)
+    dui_paint_impact_puddle(mut c, cx, ground_y, base_s, sp, ink)
+    dui_paint_crown(mut c, cx, ground_y, side, sp, ink)
+    dui_paint_splash_droplets(mut c, cx, ground_y, side, base_s, sp, ink)
+}
+
+fn dui_swatch(mut v: ui.View<DMsg>, key: str, color: ui.Color, size: f32) {
+    let st = v.style(ui.Style { bg: .Some(color), radius: 3.0 })
+    v.rect(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: st })
+    v.decorative()
+}
+
+fn dui_btn(mut v: ui.View<DMsg>, p: DuiPalette, key: str, label: str, kind: DuiBtnKind, move msg: DMsg) {
+    let white = ui.Color.from_rgb(0xffffffu32, 1.0)
+    let black = ui.Color.from_rgb(0x000000u32, 1.0)
+    let bg = ui.Color.clear()
+    let fg = p.muted
+    let border = ui.Color.clear()
+    let bw: f32 = 0.0
+    let face = ui.FACE_MEDIUM
+    let hover = ui.Color.clear()
+    let pressed = ui.Color.clear()
+    match kind {
+        .Primary => {
+            bg = p.accent
+            fg = white
+            face = ui.FACE_SEMIBOLD
+            hover = ui.Color.over_srgb(p.accent, white, 0.14)
+            pressed = ui.Color.over_srgb(p.accent, black, 0.12)
+        },
+        .Secondary => {
+            bg = ui.Color.over_srgb(p.bg, p.text, 0.06)
+            fg = p.text
+            border = p.border
+            bw = 1.0
+            hover = ui.Color.over_srgb(p.bg, p.text, 0.12)
+            pressed = ui.Color.over_srgb(p.bg, p.text, 0.18)
+        },
+        .Ghost => {
+            fg = p.muted
+            hover = ui.Color.over_srgb(p.bg, p.text, 0.08)
+            pressed = ui.Color.over_srgb(p.bg, p.text, 0.15)
+        },
+        .Danger => {
+            bg = ui.Color.over_srgb(p.bg, p.danger, 0.15)
+            fg = p.danger
+            border = p.danger.with_alpha(0.36)
+            bw = 1.0
+            face = ui.FACE_SEMIBOLD
+            hover = ui.Color.over_srgb(p.bg, p.danger, 0.24)
+            pressed = ui.Color.over_srgb(p.bg, p.danger, 0.32)
+        },
+        .Ok => {
+            bg = ui.Color.over_srgb(p.bg, p.ok, 0.14)
+            fg = p.ok
+            border = p.ok.with_alpha(0.35)
+            bw = 1.0
+            face = ui.FACE_SEMIBOLD
+            hover = ui.Color.over_srgb(p.bg, p.ok, 0.22)
+            pressed = ui.Color.over_srgb(p.bg, p.ok, 0.30)
+        },
+        .Warn => {
+            bg = ui.Color.over_srgb(p.bg, p.warn, 0.14)
+            fg = p.warn
+            border = p.warn.with_alpha(0.32)
+            bw = 1.0
+            hover = ui.Color.over_srgb(p.bg, p.warn, 0.20)
+            pressed = ui.Color.over_srgb(p.bg, p.warn, 0.26)
+        },
+    }
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(12.0, face, .Center)
+        bg: .Some(bg)
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(pressed)
+        color: .Some(fg)
+        border_w: bw
+        border: .Some(border)
+        radius: 7.0
+        pad: ui.Insets.xy(9.0, 5.0)
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+fn dui_error_card(mut v: ui.View<DMsg>, p: DuiPalette, key: str, title: str, message: str, move retry_msg: DMsg) {
+    let card_st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(p.card, p.danger, 0.13))
+        border_w: 1.0
+        border: .Some(p.danger.with_alpha(0.42))
+        radius: 10.0
+        pad: ui.Insets.all(14.0)
+        fade_enter: true
+        enter_dy: 8.0
+        animate: true
+    })
+    let head_st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+        color: .Some(p.danger)
+    })
+    let msg_st = v.style(ui.Style {
+        font: ui.Font { line_height: 19.0, ..ui.Font.sized(12.5, ui.FACE_REGULAR) }
+        color: .Some(p.text)
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: card_st }, |mut v| {
+        v.row("err_head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            dui_dot(mut v, p, "dot", p.danger, 8.0)
+            v.text("h", title, head_st)
+        })
+        v.text("msg", message, msg_st)
+        v.row("err_actions", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+            dui_btn(mut v, p, "retry", "Retry", .Primary, move retry_msg)
+            v.spacer("sp", .Fill, .Fixed { pt: 0.0 })
+        })
+    })
+}
+
+fn dui_btn_disabled(mut v: ui.View<DMsg>, p: DuiPalette, key: str, label: str) {
+    let box_st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(p.bg, p.text, 0.05))
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 7.0
+        pad: ui.Insets.xy(9.0, 5.0)
+        opacity: 0.55
+    })
+    let t_st = v.style(ui.Style {
+        font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
+        color: .Some(p.muted)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, align: .Center, style: box_st }, |mut v| {
+        v.describe(ui.DISABLED, "")
+        v.text("label", label, t_st)
+    })
+}
+
+fn dui_btn_loading(mut v: ui.View<DMsg>, p: DuiPalette, key: str, label: str) {
+    let box_st = v.style(ui.Style {
+        bg: .Some(ui.Color.over_srgb(p.bg, p.text, 0.05))
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 7.0
+        pad: ui.Insets.xy(9.0, 5.0)
+    })
+    let t_st = v.style(ui.Style {
+        font: ui.Font.aligned(12.0, ui.FACE_MEDIUM, .Center)
+        color: .Some(p.muted)
+    })
+    v.row(key, ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center, style: box_st }, |mut v| {
+        v.describe(ui.DISABLED, "")
+        ui.kit.spinner(mut v, "spin", 12.0, p.accent)
+        v.text("label", label, t_st)
+    })
+}
+
+fn dui_spinner_row(mut v: ui.View<DMsg>, p: DuiPalette, key: str, label: str, color: ui.Color) {
+    let t_st = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+        color: .Some(color)
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
+        v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            ui.kit.spinner(mut v, "spin", 15.0, color)
+            v.text("msg", label, t_st)
+        })
+        dui_loading_rail(mut v, p, "rail", 220.0)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Markdown-ish rendering
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+pub enum DuiMdKind { H1, H2, H3, Body, Quote, Code, Rule }
+
+pub struct DuiMdBlock {
+    pub kind: DuiMdKind = DuiMdKind.Body
+    pub text: str = ""
+    pub height: f32 = 28.0
+}
+
+fn dui_est_lines(text: str, chars_per_line: u64) -> u64 {
+    if text.is_empty() { return 1u64 }
+    let per = if chars_per_line < 1u64 { 1u64 } else { chars_per_line }
+    let n = (text.len() + per - 1u64) / per
+    if n < 1u64 { return 1u64 }
+    return n
+}
+
+/// Parse markdown-ish text into display blocks with estimated heights, used for manual
+/// keyboard scrolling of the reader and brief panes.
+pub fn dui_md_blocks(text: str) -> Vec<DuiMdBlock> {
+    let out = Vec.with_capacity<DuiMdBlock>(32u64)
+    let in_code = false
+    for raw in std.text.split(text, "\n") {
+        let line = raw.trim_end().clone()
+        let trimmed = line.trim().clone()
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_code = !in_code
+            continue
+        }
+        if in_code {
+            if trimmed.is_empty() { continue }
+            out.push(DuiMdBlock { kind: DuiMdKind.Code, text: line.clone(), height: 19.0 * dui_est_lines(line.clone(), 82u64).to_f32() + 7.0 })
+            continue
+        }
+        if trimmed.is_empty() { continue }
+        if dui_is_rule(trimmed.clone()) {
+            out.push(DuiMdBlock { kind: DuiMdKind.Rule, text: "".clone(), height: 8.0 })
+            continue
+        }
+        if trimmed.starts_with("#") {
+            let level = 0u64
+            while level < trimmed.len() && level < 6u64 && trimmed.byte(level) == '#' { level += 1u64 }
+            if level < trimmed.len() && trimmed.byte(level) == ' ' {
+                let rest = trimmed[level..].trim().clone()
+                let clean = dui_single_line(markdown_to_text(rest))
+                if !clean.is_empty() {
+                    if level <= 1u64 {
+                        out.push(DuiMdBlock { kind: DuiMdKind.H1, text: clean.clone(), height: 27.0 * dui_est_lines(clean.clone(), 30u64).to_f32() + 7.0 })
+                    } else if level == 2u64 {
+                        out.push(DuiMdBlock { kind: DuiMdKind.H2, text: clean.clone(), height: 24.0 * dui_est_lines(clean.clone(), 38u64).to_f32() + 7.0 })
+                    } else {
+                        out.push(DuiMdBlock { kind: DuiMdKind.H3, text: clean.clone(), height: 21.0 * dui_est_lines(clean.clone(), 44u64).to_f32() + 7.0 })
+                    }
+                    continue
+                }
+            }
+        }
+        if trimmed.starts_with(">") {
+            let rest = trimmed[1..].trim().clone()
+            let clean = dui_single_line(markdown_to_text(rest))
+            if !clean.is_empty() {
+                out.push(DuiMdBlock { kind: DuiMdKind.Quote, text: "│  ${clean}", height: 21.0 * dui_est_lines(clean.clone(), 84u64).to_f32() + 7.0 })
+            }
+            continue
+        }
+        let clean = markdown_to_text(trimmed.clone())
+        let joined = dui_single_line(clean)
+        if joined.is_empty() { continue }
+        out.push(DuiMdBlock { kind: DuiMdKind.Body, text: joined.clone(), height: 21.0 * dui_est_lines(joined.clone(), 86u64).to_f32() + 7.0 })
+    }
+    return out
+}
+
+fn dui_md_render_block(mut v: ui.View<DMsg>, p: DuiPalette, key: str, b: DuiMdBlock) {
+    match b.kind {
+        .H1 => {
+            let st = v.style(ui.Style {
+                font: ui.Font { line_height: 27.0, ..ui.Font.sized(20.0, ui.FACE_SEMIBOLD) }
+                color: .Some(p.bright)
+            })
+            v.text(key, b.text, st)
+        },
+        .H2 => {
+            let st = v.style(ui.Style {
+                font: ui.Font { line_height: 24.0, ..ui.Font.sized(17.0, ui.FACE_SEMIBOLD) }
+                color: .Some(p.bright)
+            })
+            v.text(key, b.text, st)
+        },
+        .H3 => {
+            let st = v.style(ui.Style {
+                font: ui.Font { line_height: 21.0, ..ui.Font.sized(15.0, ui.FACE_SEMIBOLD) }
+                color: .Some(p.bright)
+            })
+            v.text(key, b.text, st)
+        },
+        .Quote => {
+            let st = v.style(ui.Style {
+                font: ui.Font { line_height: 21.0, ..ui.Font.sized(14.5, ui.FACE_REGULAR) }
+                color: .Some(p.muted)
+            })
+            v.text(key, b.text, st)
+        },
+        .Code => {
+            let st = v.style(ui.Style {
+                font: ui.Font { line_height: 18.0, ..ui.Font.sized(12.5, ui.FACE_MONO) }
+                color: .Some(p.accent_soft)
+            })
+            v.text(key, b.text, st)
+        },
+        .Rule => {
+            let st = v.style(ui.Style { bg: .Some(p.border) })
+            v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st })
+            v.decorative()
+        },
+        .Body => {
+            let st = v.style(ui.Style {
+                font: ui.Font { line_height: 21.0, ..ui.Font.sized(14.5, ui.FACE_REGULAR) }
+                color: .Some(p.body)
+            })
+            v.text(key, b.text, st)
+        },
+    }
+}
+
+fn dui_markdown_lines(mut v: ui.View<DMsg>, p: DuiPalette, text: str) {
+    let blocks = dui_md_blocks(text)
+    v.col("md_body", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }, |mut v| {
+        for i in 0..blocks.len() {
+            dui_md_render_block(mut v, p, "md_${i}", blocks[i])
+        }
+    })
+}
+
+fn dui_summary_lines(mut v: ui.View<DMsg>, p: DuiPalette, text: str) {
+    let body_st = v.style(ui.Style {
+        font: ui.Font { line_height: 20.0, ..ui.Font.sized(13.5, ui.FACE_REGULAR) }
+        color: .Some(p.body)
+    })
+    let label_st = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+        color: .Some(p.accent_soft)
+    })
+    v.col("ai_lines", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }, |mut v| {
+        let seq = 0u64
+        for raw in std.text.split(text, "\n") {
+            let t = raw.trim().clone()
+            if t.is_empty() { continue }
+            let key = "ail_${seq}"
+            seq += 1u64
+            if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") {
+                let rest = t[2..].trim().clone()
+                let clean = dui_single_line(markdown_to_text(rest))
+                if !clean.is_empty() {
+                    v.text(key, "•  ${clean}", body_st)
+                }
+            } else if t.ends_with(":") && t.len() <= 40u64 {
+                v.text(key, t.clone(), label_st)
+            } else {
+                let clean = dui_single_line(markdown_to_text(t))
+                if !clean.is_empty() {
+                    v.text(key, clean, body_st)
+                }
+            }
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Header
+// ---------------------------------------------------------------------------
+
+fn dui_header(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
+    let bar_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        pad: ui.Insets { left: 16.0, right: 16.0, top: 26.0, bottom: 0.0 }
+    })
+    let name_st = v.style(ui.Style {
+        font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
+        color: .Some(p.bright)
+    })
+    let sub_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+        color: .Some(p.muted)
+    })
+    let field_st = v.style(ui.Style {
+        bg: .Some(p.field_bg)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 0.0)
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+        color: .Some(p.text)
+    })
+    v.col("header_wrap", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }, |mut v| {
+        v.row("header", ui.Box { w: .Fill, h: .Fixed { pt: 84.0 }, gap: 10.0, align: .Center, style: bar_st }, |mut v| {
+            v.row("brand_mark", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 48.0 }, align: .Center, justify: .Center }, |mut v| {
+                v.on_click(DMsg.EggClick)
+                let target = if state.drop_forward { 1.0 } else { 0.0 }
+                let drop_p = v.spring("drop_progress", target, motion.DRIFT)
+                v.canvas_static("drop", ui.Size { w: 48.0, h: 48.0 }, |mut c| { dui_paint_blood_drop_anim(mut c, 48.0, 48.0, drop_p) })
+            })
+            v.col("brand_text", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }, |mut v| {
+                v.text("name", "bloodnews", name_st)
+                v.text("sub", if state.blood_mode { "Written in Blood" } else if state.theme != "default" { "Theme: ${theme_display_name(state.theme.clone())}" } else { "Fresh AI & software signal" }, sub_st)
+            })
+            v.spacer("hsp1", .Fill, .Fixed { pt: 0.0 })
+            let spec = ui.FieldSpec {
+                w: .Fixed { pt: 250.0 }
+                h: .Fixed { pt: 34.0 }
+                style: field_st
+                font: .Some(ui.Font.sized(13.0, ui.FACE_REGULAR))
+            }
+            v.field("search", "Search stories…", state.ui.query, spec, |move text| DMsg.SearchChanged { text: text })
+            let prov_label = provider_display(state.ui)
+            dui_btn(mut v, p, "provider", prov_label, .Secondary, DMsg.OpenAccounts)
+            if state.ui.refresh_running {
+                dui_btn_loading(mut v, p, "refresh", "Refreshing…")
+            } else {
+                dui_btn(mut v, p, "refresh", "Refresh", .Secondary, DMsg.Refresh)
+            }
+            dui_btn(mut v, p, "brief", "Daily brief", .Secondary, DMsg.Brief)
+            dui_btn(mut v, p, "help", "? Help", .Secondary, DMsg.OpenHelp)
+        })
+        dui_hdiv(mut v, p)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Sidebar
+// ---------------------------------------------------------------------------
+
+fn dui_nav_row(mut v: ui.View<DMsg>, p: DuiPalette, key: str, label: str, glyph: str, count: u64, active: bool, focus_cursor: bool, move msg: DMsg) {
+    let bg = if active { ui.Color.over_srgb(p.surface, p.accent, 0.18) } else { ui.Color.clear() }
+    let row_st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(ui.Color.over_srgb(p.surface, p.text, 0.07))
+        pressed_bg: .Some(ui.Color.over_srgb(p.surface, p.text, 0.13))
+        border_w: (if focus_cursor { 1.0 } else { 0.0 })
+        border: .Some(if focus_cursor { p.accent.with_alpha(0.75) } else { ui.Color.clear() })
+        radius: 7.0
+        pad: ui.Insets.xy(10.0, 7.0)
+        animate: true
+    })
+    let glyph_st = v.style(ui.Style {
+        font: ui.Font.aligned(11.0, ui.FACE_SEMIBOLD, .Center)
+        color: .Some(if active { p.accent } else { p.subtle })
+    })
+    let lab_st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+        color: .Some(if active { p.accent_soft } else { p.text })
+    })
+    let cnt_st = v.style(ui.Style {
+        font: ui.Font.aligned(11.5, ui.FACE_MEDIUM, .Right)
+        color: .Some(if active { p.accent } else { p.muted })
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: row_st }, |mut v| {
+        v.on_click(move msg)
+        v.text_box("glyph", glyph, .Fixed { pt: 14.0 }, .Hug, glyph_st)
+        v.text("label", label, lab_st)
+        v.spacer("sp", .Fill, .Fixed { pt: 0.0 })
+        v.text("count", "${count}", cnt_st)
+    })
+}
+
+fn dui_sidebar_filter_row(mut v: ui.View<DMsg>, p: DuiPalette, key: str, label: str, count: u64, active: bool, dot_kind: u8, focus_cursor: bool, move msg: DMsg) {
+    let bg = if active { ui.Color.over_srgb(p.surface, p.accent, 0.18) } else { ui.Color.clear() }
+    let row_st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(ui.Color.over_srgb(p.surface, p.text, 0.07))
+        pressed_bg: .Some(ui.Color.over_srgb(p.surface, p.text, 0.13))
+        border_w: (if focus_cursor { 1.0 } else { 0.0 })
+        border: .Some(if focus_cursor { p.accent.with_alpha(0.75) } else { ui.Color.clear() })
+        radius: 7.0
+        pad: ui.Insets.xy(8.0, 5.0)
+        animate: true
+    })
+    let lab_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+        color: .Some(if active { p.accent_soft } else { p.text })
+    })
+    let cnt_st = v.style(ui.Style {
+        font: ui.Font.aligned(11.0, ui.FACE_MEDIUM, .Right)
+        color: .Some(if active { p.accent } else { p.muted })
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, style: row_st }, |mut v| {
+        v.on_click(move msg)
+        if dot_kind > 0u8 {
+            let dot_col = if dot_kind == 2u8 { p.danger } else { p.ok }
+            dui_dot(mut v, p, "dot", dot_col, 6.0)
+        }
+        v.text("label", dui_clip(label, 18), lab_st)
+        v.spacer("sp", .Fill, .Fixed { pt: 0.0 })
+        v.text("count", "${count}", cnt_st)
+    })
+}
+
+fn dui_wheel_reply(pane: DeskPane, e: ui.InputEvent) -> ui.Reply<DMsg> {
+    match e.kind {
+        .Wheel { dy, .. } => {
+            if dy != 0.0 { return .Send(DMsg.WheelDelta { pane, dy }) }
+            return .Pass
+        },
+        _ => return .Pass,
+    }
+}
+
+fn dui_modal_wheel_reply(e: ui.InputEvent) -> ui.Reply<DMsg> {
+    match e.kind {
+        .Wheel { dy, .. } => {
+            if dy != 0.0 { return .Send(DMsg.ModalWheel { dy }) }
+            return .Pass
+        },
+        _ => return .Pass,
+    }
+}
+
+fn dui_sidebar(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
+    let c = dui_counts(state.ui.items)
+    let side_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border_w: 1.0
+        border: .Some(if state.pane == DeskPane.Sidebar { p.accent.with_alpha(0.65) } else { p.surface })
+        pad: ui.Insets { left: 12.0, right: 12.0, top: 14.0, bottom: 12.0 }
+    })
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.card)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 9.0
+        pad: ui.Insets.all(10.0)
+    })
+    let card_title = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_SEMIBOLD)
+        color: .Some(p.accent_soft)
+    })
+    let card_txt = v.style(ui.Style {
+        font: ui.Font { line_height: 16.0, ..ui.Font.sized(11.0, ui.FACE_REGULAR) }
+        color: .Some(p.muted)
+    })
+    let hint_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+        color: .Some(p.subtle)
+    })
+    let theme_row_st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(p.text.with_alpha(0.07))
+        pressed_bg: .Some(p.text.with_alpha(0.12))
+        radius: 6.0
+        pad: ui.Insets.xy(4.0, 3.0)
+    })
+    let actions = dui_sidebar_actions(state)
+    let sources = dui_sidebar_sources(state)
+    let topics = dui_sidebar_topics(state)
+    let focused = state.pane == DeskPane.Sidebar
+    let total_rows = dui_sidebar_scroll_rows(state)
+    let visible_rows = dui_sidebar_visible_rows(state.window_h)
+    let max_off = if total_rows > visible_rows { total_rows - visible_rows } else { 0u64 }
+    let start = if state.sidebar_offset > max_off { max_off } else { state.sidebar_offset }
+    let end = if start + visible_rows > total_rows { total_rows } else { start + visible_rows }
+    let topic_header_row = 2u64 + sources.len()
+    let topic_actions_start = 5u64 + sources.len()
+    let side_scroll_st = v.style(ui.Style { clip_children: true })
+    v.col("sidebar", ui.Box { w: .Fixed { pt: 208.0 }, h: .Fill, gap: 10.0, style: side_st }, |mut v| {
+        dui_section_label(mut v, p, "lib_lbl", "LIBRARY")
+        v.col("nav", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
+            dui_nav_row(mut v, p, "nav_all", "All", "◆", c.total, state.ui.filter == Filter.All, focused && state.sidebar_sel == 0u64, DMsg.Filter { f: Filter.All })
+            dui_nav_row(mut v, p, "nav_unread", "Unread", "●", c.unread, state.ui.filter == Filter.Unread, focused && state.sidebar_sel == 1u64, DMsg.Filter { f: Filter.Unread })
+            dui_nav_row(mut v, p, "nav_starred", "Starred", "★", c.starred, state.ui.filter == Filter.Starred, focused && state.sidebar_sel == 2u64, DMsg.Filter { f: Filter.Starred })
+            dui_nav_row(mut v, p, "nav_saved", "Saved", "✓", c.saved, state.ui.filter == Filter.Saved, focused && state.sidebar_sel == 3u64, DMsg.Filter { f: Filter.Saved })
+        })
+        dui_hdiv(mut v, p)
+        v.col("sidebar_scroll_viewport", ui.Box { w: .Fill, h: .Fill, gap: 2.0, style: side_scroll_st }, |mut v| {
+            for r in start..end {
+                if r == 0u64 {
+                    v.row("sources_head", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                        dui_section_label(mut v, p, "src_lbl", "SOURCES")
+                        v.spacer("sp", ui.Sizing.Fill, .Fixed { pt: 0.0 })
+                        dui_btn(mut v, p, "manage_sources", "Manage", .Ghost, DMsg.OpenSources)
+                    })
+                    continue
+                }
+                if r == topic_header_row {
+                    v.row("topics_head", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center }, |mut v| {
+                        dui_section_label(mut v, p, "topics_lbl", "TOPICS")
+                        v.spacer("sp", ui.Sizing.Fill, .Fixed { pt: 0.0 })
+                    })
+                    continue
+                }
+                let action_ix = if r >= 1u64 && r <= 1u64 + sources.len() {
+                    4u64 + (r - 1u64)
+                } else if r >= 3u64 + sources.len() {
+                    topic_actions_start + (r - (3u64 + sources.len()))
+                } else {
+                    actions.len()
+                }
+                if action_ix >= actions.len() { continue }
+                let a = actions[action_ix].clone()
+                let focus_cursor = focused && state.sidebar_sel == action_ix
+                if a.kind == DuiSideKind.Source {
+                    let src = a.value
+                    let label = if src.is_empty() { "All sources".clone() } else { dui_source_name(src.clone()) }
+                    let count = if src.is_empty() { state.ui.items.len() } else { dui_count_source(state.ui.items, src.clone()) }
+                    let dot_kind = if src.is_empty() { 0u8 } else {
+                        match dui_find_source_status(state.ui, src.clone()) {
+                            .Some(st) => if st.ok { 1u8 } else { 2u8 },
+                            .None => 0u8,
+                        }
+                    }
+                    dui_sidebar_filter_row(mut v, p, "source_${action_ix}", label, count, state.source_filter == src, dot_kind, focus_cursor, DMsg.FilterSource { source: src.clone() })
+                } else if a.kind == DuiSideKind.Topic {
+                    let topic = a.value
+                    let label = if topic.is_empty() { "All topics".clone() } else { dui_topic_label(topic.clone()) }
+                    let count = if topic.is_empty() { state.ui.items.len() } else { dui_topic_count(state.ui.items, topic.clone()) }
+                    dui_sidebar_filter_row(mut v, p, "topic_${action_ix}", label, count, state.topic_filter == topic, 0u8, focus_cursor, DMsg.FilterTopic { topic: topic.clone() })
+                }
+            }
+        })
+        v.on_input(|move e| dui_wheel_reply(DeskPane.Sidebar, e))
+        let active_theme = if state.blood_mode { "blood".clone() } else if theme_allowed(state.theme.clone()) { state.theme.clone() } else { "default".clone() }
+        let tp = dui_palette(active_theme.clone(), false)
+        v.col("theme_card", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: card_st }, |mut v| {
+            v.row("theme_head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                v.text("theme_lbl", "THEME", card_title)
+                v.spacer("sp", .Fill, .Fixed { pt: 0.0 })
+                dui_btn(mut v, p, "theme_change", "Change", .Ghost, DMsg.OpenThemes)
+            })
+            v.row("theme_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, style: theme_row_st }, |mut v| {
+                v.on_click(DMsg.OpenThemes)
+                dui_swatch(mut v, "theme_sw_bg", tp.bg, 11.0)
+                dui_swatch(mut v, "theme_sw_sf", tp.surface, 11.0)
+                dui_swatch(mut v, "theme_sw_ac", tp.accent, 11.0)
+                v.text("theme_name", dui_clip(theme_display_name(active_theme.clone()), 18), hint_st)
+            })
+        })
+        v.col("obsidian_card", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: card_st }, |mut v| {
+            v.row("obs_head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                v.text("obs_title", "Obsidian", card_title)
+                v.spacer("sp", .Fill, .Fixed { pt: 0.0 })
+                if c.saved > 0u64 {
+                    dui_pill(mut v, p, "obs_saved", "${c.saved} saved", p.ok, p.ok.with_alpha(0.14))
+                }
+            })
+            v.text("obs_txt", "Save any story with S to your vault.", card_txt)
+            if c.saved > 0u64 {
+                v.text("obs_hint", "${c.saved} notes synced to news/", hint_st)
+            }
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Feed pane
+// ---------------------------------------------------------------------------
+
+/// Opening excerpt of a story: the article's first text when available, else the feed summary.
+pub fn dui_story_excerpt(item: Item) -> str {
+    let body = if !item.content_text.trim().is_empty() {
+        dui_strip_leading_title(item.content_text.clone(), item.title.clone())
+    } else {
+        item.summary.clone()
+    }
+    if body.trim().is_empty() { return "".clone() }
+    return dui_clip(body, 150u64)
+}
+
+fn dui_story_row(uistate: UiState, mut v: ui.View<DMsg>, p: DuiPalette, item: Item, label: str, selected: bool, row_h: f32, is_new: bool) {
+    let bg = if selected { ui.Color.over_srgb(p.feed_bg, p.accent, 0.17) } else { ui.Color.clear() }
+    let border = if selected { ui.Color.over_srgb(p.feed_bg, p.accent, 0.55) } else { ui.Color.clear() }
+    let row_st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(ui.Color.over_srgb(p.feed_bg, p.text, 0.06))
+        pressed_bg: .Some(ui.Color.over_srgb(p.feed_bg, p.text, 0.11))
+        border_w: 1.0
+        border: .Some(border)
+        radius: 9.0
+        pad: ui.Insets.xy(12.0, 10.0)
+        clip_children: true
+        animate: true
+        fade_enter: true
+        enter_dy: 10.0
+    })
+    let meta_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+        color: .Some(p.muted)
+    })
+    let star_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+        color: .Some(p.warn)
+    })
+    let saved_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+        color: .Some(p.ok)
+    })
+    let title_st = v.style(ui.Style {
+        font: ui.Font { line_height: 19.0, ..ui.Font.sized(13.5, if item.read { ui.FACE_MEDIUM } else { ui.FACE_SEMIBOLD }) }
+        color: .Some(if item.read { p.muted } else { p.bright })
+    })
+    let sum_st = v.style(ui.Style {
+        font: ui.Font { line_height: 17.0, ..ui.Font.sized(12.0, ui.FACE_REGULAR) }
+        color: .Some(p.muted)
+    })
+    let src_bg = ui.Color.over_srgb(p.feed_bg, p.accent, 0.20)
+    let ai_bg = ui.Color.over_srgb(p.feed_bg, p.ok, 0.14)
+    v.col("story_${item.id}", ui.Box { w: .Fill, h: .Fixed { pt: row_h }, gap: 5.0, style: row_st }, |mut v| {
+        v.on_click(DMsg.Select { id: item.id })
+        v.row("meta", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+            dui_pill(mut v, p, "src", dui_clip(dui_source_name(label), 18), p.accent_soft, src_bg)
+            v.text("age", "${age_text(item.published_at, uistate.now)} ago", meta_st)
+            if is_new {
+                let new_st = v.style(ui.Style {
+                    font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD)
+                    color: .Some(p.accent)
+                })
+                v.row("new_tag", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
+                    dui_pulse_dot(mut v, p, "dot", p.accent, 7.0)
+                    v.text("txt", "NEW", new_st)
+                })
+            }
+            if !item.ai_summary.is_empty() {
+                dui_pill(mut v, p, "ai", "✦ AI", p.ok, ai_bg)
+            }
+            if item.starred {
+                v.text("star", "★", star_st)
+            }
+            if item.saved {
+                v.text("saved", "✓ saved", saved_st)
+            }
+            v.spacer("sp", .Fill, .Fixed { pt: 0.0 })
+            if !item.read {
+                dui_dot(mut v, p, "unread", p.accent, 7.0)
+            }
+        })
+        v.text("title", item.title, title_st)
+        let excerpt = dui_story_excerpt(item)
+        if !excerpt.is_empty() {
+            v.text("snippet", excerpt, sum_st)
+        }
+    })
+}
+
+fn dui_feed_empty(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
+    let glyph_st = v.style(ui.Style {
+        font: ui.Font.aligned(22.0, ui.FACE_REGULAR, .Center)
+        color: .Some(p.subtle)
+    })
+    let title_st = v.style(ui.Style {
+        font: ui.Font.aligned(14.0, ui.FACE_SEMIBOLD, .Center)
+        color: .Some(p.text)
+    })
+    let detail_st = v.style(ui.Style {
+        font: ui.Font.aligned(12.0, ui.FACE_REGULAR, .Center)
+        color: .Some(p.muted)
+    })
+    let has_source = !state.source_filter.is_empty()
+    let has_topic = !state.topic_filter.is_empty()
+    let has_query = !state.ui.query.is_empty()
+    let has_tab = state.ui.filter != Filter.All
+    let has_filter = has_source || has_topic || has_query || has_tab
+    let filtered = has_filter && (!state.ui.items.is_empty() || !state.ui.refresh_running)
+    let title = "No stories yet".clone()
+    let detail = "Press Refresh to fetch fresh stories from your sources.".clone()
+    let action = 1u8
+    if filtered {
+        title = "No stories match these filters".clone()
+        action = 2u8
+        let parts = Vec.with_capacity<str>(4u64)
+        if has_source { parts.push("source ${dui_source_name(state.source_filter.clone())}".clone()) }
+        if has_topic { parts.push("topic ${dui_topic_label(state.topic_filter.clone())}".clone()) }
+        if has_query { parts.push("search “${dui_clip(state.ui.query, 24)}”".clone()) }
+        if has_tab { parts.push("tab ${dui_filter_name(state.ui.filter)}".clone()) }
+        let active = std.text.join(parts, " · ")
+        if active.is_empty() {
+            detail = "Clear a filter to see more stories.".clone()
+        } else {
+            detail = "Active: ${active}. Clear a filter or press Refresh.".clone()
+        }
+    } else if state.ui.refresh_running {
+        title = "Fetching fresh stories…".clone()
+        detail = "Hacker News, Dev.to, GitHub and your feeds are loading.".clone()
+        action = 0u8
+    }
+    v.col("feed_empty", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, justify: .Center }, |mut v| {
+        if state.ui.refresh_running {
+            ui.kit.spinner(mut v, "empty_spin", 20.0, p.accent)
+        } else {
+            v.text("glyph", "▤", glyph_st)
+        }
+        v.text_box("empty_title", title, .Fixed { pt: 320.0 }, .Hug, title_st)
+        v.text_box("empty_detail", detail, .Fixed { pt: 320.0 }, .Hug, detail_st)
+        if action == 0u8 && state.ui.refresh_running {
+            v.col("loading_cards", ui.Box { w: .Fixed { pt: 360.0 }, h: .Hug, gap: 8.0 }, |mut v| {
+                for i in 0..3u64 {
+                    dui_skeleton_story(mut v, p, "skel_${i}")
+                }
+            })
+        }
+        if action == 1u8 {
+            dui_btn(mut v, p, "empty_refresh", "Refresh", .Primary, DMsg.Refresh)
+        } else if action == 2u8 {
+            v.row("empty_actions", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                if has_source || has_topic {
+                    dui_btn(mut v, p, "empty_clear_filters", "Clear filters", .Primary, DMsg.ClearFilters)
+                }
+                if has_query {
+                    dui_btn(mut v, p, "empty_clear_search", "Clear search", .Secondary, DMsg.SearchChanged { text: "".clone() })
+                }
+                if has_tab {
+                    dui_btn(mut v, p, "empty_all", "Show all stories", .Secondary, DMsg.Filter { f: Filter.All })
+                }
+            })
+        }
+    })
+}
+
+/// First visible story index for the feed viewport; scrolling moves it independently
+/// of the keyboard selection, and the renderer honors it.
+pub fn dui_feed_window_start(state: DState) -> u64 {
+    let n = state.ui.visible.len()
+    let rows = dui_feed_visible_rows(state.window_h)
+    let max_off = if n > rows { n - rows } else { 0u64 }
+    if state.feed_offset > max_off { return max_off }
+    return state.feed_offset
+}
+
+fn dui_feed(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
+    let pane_st = v.style(ui.Style {
+        bg: .Some(p.feed_bg)
+        border_w: 1.0
+        border: .Some(if state.pane == DeskPane.Feed { p.accent.with_alpha(0.65) } else { p.feed_bg })
+    })
+    let head_st = v.style(ui.Style {
+        pad: ui.Insets { left: 16.0, right: 14.0, top: 12.0, bottom: 10.0 }
+    })
+    let title_st = v.style(ui.Style {
+        font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD)
+        color: .Some(p.bright)
+    })
+    let sub_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+        color: .Some(p.muted)
+    })
+    let count_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+        color: .Some(p.muted)
+    })
+    let list_st = v.style(ui.Style {
+        clip_children: true
+        pad: ui.Insets { left: 10.0, right: 10.0, top: 8.0, bottom: 12.0 }
+    })
+    v.col("feed_pane", ui.Box { w: .Fixed { pt: 430.0 }, h: .Fill, gap: 0.0, style: pane_st }, |mut v| {
+        v.col("feed_head", ui.Box { w: .Fill, h: .Fixed { pt: 88.0 }, gap: 5.0, style: head_st }, |mut v| {
+            v.row("feed_head_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                v.text("stories", "Stories", title_st)
+                let shown = state.ui.visible.len()
+                let total = state.ui.items.len()
+                let ctext = if shown == total { "${total}" } else { "${shown} of ${total}" }
+                dui_pill(mut v, p, "feed_count", ctext, p.muted, p.text.with_alpha(0.08))
+                v.spacer("sp", .Fill, .Fixed { pt: 0.0 })
+            })
+            if !state.ui.query.is_empty() || !state.source_filter.is_empty() || !state.topic_filter.is_empty() {
+                v.row("feed_chips", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                    if !state.ui.query.is_empty() {
+                        dui_filter_chip(mut v, p, "query_chip", "“${dui_clip(state.ui.query, 18)}” ×", DMsg.SearchChanged { text: "".clone() })
+                    }
+                    if !state.source_filter.is_empty() {
+                        dui_filter_chip(mut v, p, "source_chip", "source: ${dui_clip(dui_source_name(state.source_filter.clone()), 16)} ×", DMsg.FilterSource { source: "".clone() })
+                    }
+                    if !state.topic_filter.is_empty() {
+                        dui_filter_chip(mut v, p, "topic_chip", "topic: ${dui_clip(dui_topic_label(state.topic_filter.clone()), 16)} ×", DMsg.FilterTopic { topic: "".clone() })
+                    }
+                })
+            }
+            v.row("feed_head_sub", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                let c = dui_counts(state.ui.items)
+                let fline = "${dui_filter_name(state.ui.filter)}"
+                if !state.source_filter.is_empty() {
+                    fline = "${fline} · ${dui_source_name(state.source_filter.clone())}"
+                }
+                if !state.topic_filter.is_empty() {
+                    fline = "${fline} · ${dui_topic_label(state.topic_filter.clone())}"
+                }
+                fline = "${fline} · ${c.unread} unread · ${state.ui.visible.len()} shown"
+                v.text("filter", fline, sub_st)
+                v.spacer("sp", .Fill, .Fixed { pt: 0.0 })
+                if !state.ui.query.is_empty() || !state.source_filter.is_empty() || !state.topic_filter.is_empty() {
+                    dui_loading_rail(mut v, p, "query_rail", 64.0)
+                }
+                if state.ui.refresh_running {
+                    v.row("refresh_ind", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }, |mut v| {
+                        ui.kit.spinner(mut v, "spin", 11.0, p.accent)
+                        v.text("r", "Refreshing", count_st)
+                        dui_loading_rail(mut v, p, "rail", 44.0)
+                    })
+                }
+            })
+        })
+        dui_hdiv(mut v, p)
+        if state.ui.visible.is_empty() {
+            dui_feed_empty(state, mut v, p)
+        } else {
+            v.col("feed_list_wrap", ui.Box { w: .Fill, h: .Fill, style: list_st }, |mut v| {
+                v.col("feed_rows", ui.Box { w: .Fill, h: .Fill, gap: 6.0 }, |mut v| {
+                    let n = state.ui.visible.len()
+                    let rows = dui_feed_visible_rows(state.window_h)
+                    let row_h = dui_feed_row_height(state.window_h)
+                    let mut_start = dui_feed_window_start(state)
+                    let end = if mut_start + rows > n { n } else { mut_start + rows }
+                    let index = Map.new<u64, u64>()
+                    for i in 0..state.ui.items.len() {
+                        index.insert(state.ui.items[i].item.id, i)
+                    }
+                    for vi in mut_start..end {
+                        let id = state.ui.visible[vi]
+                        if index.lookup(id) is .Some(ix) {
+                            let selected = match state.ui.selected_id {
+                                .Some(sel_id) => sel_id == id,
+                                .None => false,
+                            }
+                            let is_new = state.new_ids.contains(id)
+                            dui_story_row(state.ui, mut v, p, state.ui.items[ix].item, state.ui.items[ix].source_label, selected, row_h, is_new)
+                        }
+                    }
+                })
+                v.on_input(|move e| dui_wheel_reply(DeskPane.Feed, e))
+            })
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Reader pane (Feed empty state + Reader)
+// ---------------------------------------------------------------------------
+
+fn dui_feed_promo(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
+    let pane_st = v.style(ui.Style {
+        bg: .Some(p.bg)
+        border_w: 1.0
+        border: .Some(if state.pane == DeskPane.Reader { p.accent.with_alpha(0.65) } else { p.bg })
+    })
+    let glyph_box = v.style(ui.Style { bg: .Some(p.card), border_w: 1.0, border: .Some(p.border), radius: 16.0 })
+    let glyph_st = v.style(ui.Style {
+        font: ui.Font.aligned(19.0, ui.FACE_REGULAR, .Center)
+        color: .Some(p.accent)
+    })
+    let title_st = v.style(ui.Style {
+        font: ui.Font.aligned(19.0, ui.FACE_SEMIBOLD, .Center)
+        color: .Some(p.bright)
+    })
+    let detail_st = v.style(ui.Style {
+        font: ui.Font { line_height: 19.0, ..ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center) }
+        color: .Some(p.muted)
+    })
+    let hint_txt = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+        color: .Some(p.subtle)
+    })
+    let kbd_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_MONO)
+        color: .Some(p.accent_soft)
+        bg: .Some(p.field_bg)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 5.0
+        pad: ui.Insets.xy(6.0, 2.0)
+    })
+    v.col("reader_promo", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: pane_st }, |mut v| {
+        v.col("promo_center", ui.Box { w: .Fill, h: .Fill, gap: 12.0, align: .Center, justify: .Center }, |mut v| {
+            v.row("promo_glyph", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fixed { pt: 48.0 }, align: .Center, justify: .Center, style: glyph_box }, |mut v| {
+                v.text("g", "✦", glyph_st)
+            })
+            v.text("promo_title", "Select a story", title_st)
+            v.col("promo_detail", ui.Box { w: .Fixed { pt: 340.0 }, h: .Hug }, |mut v| {
+                v.text_box("d", "Pick a story from the feed to read it here, or j/k to move and Enter to open.", .Fill, .Hug, detail_st)
+            })
+            v.row("promo_hints", ui.Box { w: .Hug, h: .Hug, gap: 12.0, align: .Center }, |mut v| {
+                v.row("h1", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }, |mut v| {
+                    v.text("k", "j / k", kbd_st)
+                    v.text("t", "move", hint_txt)
+                })
+                v.row("h2", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }, |mut v| {
+                    v.text("k", "Enter", kbd_st)
+                    v.text("t", "open", hint_txt)
+                })
+                v.row("h3", ui.Box { w: .Hug, h: .Hug, gap: 5.0, align: .Center }, |mut v| {
+                    v.text("k", "S", kbd_st)
+                    v.text("t", "save", hint_txt)
+                })
+            })
+            if state.ui.items.is_empty() {
+                if state.ui.refresh_running {
+                    dui_btn_disabled(mut v, p, "promo_refresh", "Refreshing…")
+                } else {
+                    dui_btn(mut v, p, "promo_refresh", "Refresh feeds", .Primary, DMsg.Refresh)
+                }
+            }
+        })
+    })
+}
+
+fn dui_reader_stamp(timestamp: i64, now: i64) -> str {
+    if timestamp <= 0i64 { return "".clone() }
+    return "${age_text(timestamp, now)} ago"
+}
+
+fn dui_reader_action_bar(state: DState, mut v: ui.View<DMsg>, p: DuiPalette, ix: u64) {
+    let bar_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        pad: ui.Insets { left: 8.0, right: 8.0, top: 8.0, bottom: 8.0 }
+    })
+    v.col("reader_bar", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: bar_st }, |mut v| {
+        v.row("rbar1", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }, |mut v| {
+            dui_btn(mut v, p, "back", "← Feed", .Ghost, DMsg.BackFeed)
+            dui_btn(mut v, p, "open", "Open in browser", .Secondary, DMsg.OpenUrl)
+            dui_btn(mut v, p, "reload", "Reload", .Secondary, DMsg.ReloadArticle)
+            if state.ui.items[ix].item.source == "github" {
+                dui_btn(mut v, p, "repo", "GitHub repo", .Secondary, DMsg.OpenRepo)
+            }
+            v.spacer("sp", ui.Sizing.Fill, .Fixed { pt: 0.0 })
+        })
+        v.row("rbar2", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }, |mut v| {
+            let saved = state.ui.items[ix].item.saved
+            if saved {
+                dui_btn(mut v, p, "save", "Saved ✓", .Ok, DMsg.SaveNote)
+            } else {
+                dui_btn(mut v, p, "save", "Save to Obsidian", .Secondary, DMsg.SaveNote)
+            }
+            let starred = state.ui.items[ix].item.starred
+            if starred {
+                dui_btn(mut v, p, "star", "Unstar", .Warn, DMsg.ToggleStar)
+            } else {
+                dui_btn(mut v, p, "star", "Star", .Secondary, DMsg.ToggleStar)
+            }
+            let has_ai = !state.ui.items[ix].item.ai_summary.is_empty()
+            if has_ai {
+                dui_btn(mut v, p, "ai", "Regenerate", .Secondary, DMsg.Summarize { regenerate: true })
+            } else {
+                dui_btn(mut v, p, "ai", "AI summary", .Secondary, DMsg.Summarize { regenerate: false })
+            }
+            if state.ui.ai_running {
+                ui.kit.spinner(mut v, "ai_spin", 13.0, p.accent)
+            }
+            v.spacer("sp", ui.Sizing.Fill, .Fixed { pt: 0.0 })
+            dui_btn(mut v, p, "delete", "Delete", .Danger, DMsg.DeleteAsk)
+        })
+        dui_hdiv(mut v, p)
+    })
+}
+
+fn dui_reader_error_card(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
+    dui_error_card(mut v, p, "reader_error_card", "Could not load the full article", state.ui.reader_error, DMsg.ReloadArticle)
+}
+
+fn dui_reader_ai_card(state: DState, mut v: ui.View<DMsg>, p: DuiPalette, ix: u64) {
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.card)
+        border_w: 1.0
+        border: .Some(ui.Color.over_srgb(p.card, p.accent, 0.38))
+        radius: 11.0
+        pad: ui.Insets.all(16.0)
+        fade_enter: true
+        enter_dy: 8.0
+        animate: true
+    })
+    let pill_bg = ui.Color.over_srgb(p.card, p.accent, 0.22)
+    let prov_id = state.ui.items[ix].item.ai_provider
+    let prov = if prov_id.is_empty() { provider_display(state.ui) } else { provider_label(prov_id) }
+    let prov_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+        color: .Some(p.muted)
+    })
+    let stamp = dui_reader_stamp(state.ui.items[ix].item.ai_at, state.ui.now)
+    v.col("ai_card", ui.Box { w: .Fill, h: .Hug, gap: 9.0, style: card_st }, |mut v| {
+        v.row("ai_head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            dui_pill(mut v, p, "ai_pill", "✦ AI summary", p.accent_soft, pill_bg)
+            v.text("prov", "· ${prov}", prov_st)
+            if !stamp.is_empty() {
+                v.text("stamp", "· ${stamp}", prov_st)
+            }
+            v.spacer("sp", ui.Sizing.Fill, .Fixed { pt: 0.0 })
+        })
+        dui_summary_lines(mut v, p, state.ui.items[ix].item.ai_summary)
+    })
+}
+
+fn dui_reader_missing(mut v: ui.View<DMsg>, p: DuiPalette) {
+    let title_st = v.style(ui.Style {
+        font: ui.Font.aligned(16.0, ui.FACE_SEMIBOLD, .Center)
+        color: .Some(p.text)
+    })
+    let detail_st = v.style(ui.Style {
+        font: ui.Font.aligned(12.5, ui.FACE_REGULAR, .Center)
+        color: .Some(p.muted)
+    })
+    v.col("reader_missing", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, justify: .Center }, |mut v| {
+        v.text_box("t", "Story unavailable", .Fixed { pt: 320.0 }, .Hug, title_st)
+        v.text_box("d", "It may have been deleted or dropped by a refresh.", .Fixed { pt: 320.0 }, .Hug, detail_st)
+        dui_btn(mut v, p, "back_feed", "Back to feed", .Secondary, DMsg.BackFeed)
+    })
+}
+
+fn dui_native_image_dims(iw: u32, ih: u32) -> ui.Size {
+    let w = iw.to_u64()
+    let h = ih.to_u64()
+    if w == 0 || h == 0 { return ui.Size { w: 0.0, h: 0.0 } }
+    let max_w = 712u64
+    let max_h = 460u64
+    let dw = w
+    let dh = h
+    if dw > max_w {
+        dh = dh * max_w / dw
+        dw = max_w
+    }
+    if dh > max_h {
+        dw = dw * max_h / dh
+        dh = max_h
+    }
+    if dw == 0 { dw = 1u64 }
+    if dh == 0 { dh = 1u64 }
+    return ui.Size { w: dw.to_f32(), h: dh.to_f32() }
+}
+
+fn dui_reader_native_image(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
+    let note_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+        color: .Some(p.subtle)
+    })
+    if state.native_image.w > 0u32 && state.native_image.h > 0u32 {
+        if state.native_image_tex is .Some(tex) {
+            let sz = dui_native_image_dims(state.native_image.w, state.native_image.h)
+            let img_st = v.style(ui.Style {
+                radius: 10.0
+                border_w: 1.0
+                border: .Some(p.border)
+                bg: .Some(p.surface)
+                clip_children: true
+            })
+            v.col("r_image_wrap", ui.Box { w: .Fill, h: .Hug, align: .Center }, |mut v| {
+                v.image_styled("r_image", sz, tex, img_st)
+            })
+        } else if state.native_image_upload_pending {
+            dui_spinner_row(mut v, p, "image_prepare", "Preparing image…", p.accent)
+        }
+    } else if state.native_image_loading {
+        dui_spinner_row(mut v, p, "image_loading", "Loading lead image…", p.accent)
+    } else if !state.native_image_error.is_empty() {
+        v.text("r_image_error", "Image: ${state.native_image_error}", note_st)
+    }
+}
+
+fn dui_strip_leading_title(text: str, title: str) -> str {
+    let n = text.len()
+    let i = 0u64
+    while i < n && (text.byte(i) == ' ' || text.byte(i) == '\n' || text.byte(i) == '\r' || text.byte(i) == '\t' || text.byte(i) == 0x0B || text.byte(i) == 0x0C) { i += 1u64 }
+    if i >= n { return text.clone() }
+    let line_end = i
+    while line_end < n && text.byte(line_end) != '\n' && text.byte(line_end) != '\r' { line_end += 1u64 }
+    let mut_line = text[i..line_end].trim()
+    let clean = if mut_line.starts_with("# ") { mut_line[2..].clone() } else { mut_line.clone() }
+    let clean_trim = clean.trim()
+    let title_trim = title.trim()
+    if clean_trim.is_empty() || title_trim.is_empty() || std.text.lower(clean_trim.clone()) != std.text.lower(title_trim.clone()) { return text.clone() }
+    let next = line_end
+    if next < n && text.byte(next) == '\r' { next += 1u64 }
+    if next < n && text.byte(next) == '\n' { next += 1u64 }
+    return text[next..].clone()
+}
+
+@derive(Copy, Eq)
+pub enum DuiReaderKind { Header, Image, AiCard, AiLoading, ErrorCard, Loading, Md, Summary, Empty }
+
+pub struct DuiReaderBlock {
+    pub kind: DuiReaderKind = DuiReaderKind.Md
+    pub md_kind: DuiMdKind = DuiMdKind.Body
+    pub text: str = ""
+    pub height: f32 = 28.0
+}
+
+pub const DUI_READER_VIEW_PT: f32 = 480.0
+
+fn dui_ai_lines(text: str) -> u64 {
+    let n = 0u64
+    for raw in std.text.split(text, "\n") {
+        if !raw.trim().is_empty() { n += 1u64 }
+    }
+    if n == 0u64 { return 1u64 }
+    return n
+}
+
+/// Build the reader's display blocks (header, image, AI card, article body) so the
+/// keyboard can move `reader_offset` one block at a time and the viewport can clip.
+pub fn dui_reader_blocks(state: DState, ix: u64) -> Vec<DuiReaderBlock> {
+    let out = Vec.with_capacity<DuiReaderBlock>(48u64)
+    if ix >= state.ui.items.len() { return out }
+    let title = state.ui.items[ix].item.title.clone()
+    let title_lines = dui_est_lines(title.clone(), 40u64)
+    let header_h = title_lines.to_f32() * 31.0 + 96.0
+    out.push(DuiReaderBlock { kind: .Header, height: header_h })
+
+    if state.native_image.w > 0u32 && state.native_image.h > 0u32 {
+        if state.native_image_tex is .Some(_) {
+            let sz = dui_native_image_dims(state.native_image.w, state.native_image.h)
+            out.push(DuiReaderBlock { kind: .Image, height: sz.h + 14.0 })
+        } else if state.native_image_upload_pending {
+            out.push(DuiReaderBlock { kind: .Image, height: 34.0 })
+        }
+    } else if state.native_image_loading {
+        out.push(DuiReaderBlock { kind: .Image, height: 34.0 })
+    } else if !state.native_image_error.is_empty() {
+        out.push(DuiReaderBlock { kind: .Image, height: 34.0 })
+    }
+
+    if state.ui.ai_running {
+        out.push(DuiReaderBlock { kind: .AiLoading, height: 108.0 })
+    }
+    if !state.ui.items[ix].item.ai_summary.is_empty() {
+        let lines = dui_ai_lines(state.ui.items[ix].item.ai_summary.clone())
+        out.push(DuiReaderBlock { kind: .AiCard, height: 78.0 + lines.to_f32() * 20.0 })
+    }
+    if !state.ui.reader_error.is_empty() {
+        out.push(DuiReaderBlock { kind: .ErrorCard, height: 128.0 })
+    }
+    if state.ui.reader_loading {
+        out.push(DuiReaderBlock { kind: .Loading, height: 112.0 })
+    }
+    let has_content = !state.ui.items[ix].item.content_text.is_empty()
+    let has_summary = !state.ui.items[ix].item.summary.is_empty()
+    if has_content {
+        let body_text = dui_strip_leading_title(state.ui.items[ix].item.content_text.clone(), title.clone())
+        for m in dui_md_blocks(body_text) {
+            out.push(DuiReaderBlock { kind: .Md, md_kind: m.kind, text: m.text.clone(), height: m.height })
+        }
+    } else if !state.ui.reader_loading {
+        if has_summary {
+            let md = dui_md_blocks(state.ui.items[ix].item.summary.clone())
+            let h = 42.0 + md.len().to_f32() * 24.0
+            out.push(DuiReaderBlock { kind: .Summary, text: state.ui.items[ix].item.summary.clone(), height: h })
+        } else if state.ui.reader_error.is_empty() {
+            out.push(DuiReaderBlock { kind: .Empty, height: 92.0 })
+        }
+    }
+    return out
+}
+
+pub fn dui_reader_scroll_max_blocks(blocks: Vec<DuiReaderBlock>) -> u64 {
+    let n = blocks.len()
+    if n == 0u64 { return 0u64 }
+    let acc = 0.0
+    let include = 0u64
+    let i = n
+    while i > 0u64 {
+        i -= 1u64
+        acc += blocks[i].height
+        include += 1u64
+        if acc >= DUI_READER_VIEW_PT { break }
+    }
+    if include >= n { return 0u64 }
+    return n - include
+}
+
+pub fn dui_reader_scroll_max(state: DState, ix: u64) -> u64 {
+    return dui_reader_scroll_max_blocks(dui_reader_blocks(state, ix))
+}
+
+pub fn dui_reader_scroll_page(state: DState, ix: u64) -> u64 {
+    let blocks = dui_reader_blocks(state, ix)
+    let n = blocks.len()
+    if n == 0u64 { return 1u64 }
+    let off = if state.ui.reader_offset >= n { n - 1u64 } else { state.ui.reader_offset }
+    let acc: f32 = 0.0
+    let count = 0u64
+    let i = off
+    while i < n && acc < 400.0 {
+        acc += blocks[i].height
+        count += 1u64
+        i += 1u64
+    }
+    if count == 0u64 { return 1u64 }
+    return count
+}
+
+pub fn dui_brief_blocks(state: DState) -> Vec<DuiMdBlock> {
+    return dui_md_blocks(state.ui.brief_text.clone())
+}
+
+pub fn dui_brief_scroll_max(state: DState) -> u64 {
+    let blocks = dui_brief_blocks(state)
+    let n = blocks.len()
+    if n == 0u64 { return 0u64 }
+    let acc = 0.0
+    let include = 0u64
+    let i = n
+    while i > 0u64 {
+        i -= 1u64
+        acc += blocks[i].height
+        include += 1u64
+        if acc >= DUI_READER_VIEW_PT { break }
+    }
+    if include >= n { return 0u64 }
+    return n - include
+}
+
+pub fn dui_brief_scroll_page(state: DState) -> u64 {
+    let blocks = dui_brief_blocks(state)
+    let n = blocks.len()
+    if n == 0u64 { return 1u64 }
+    let off = if state.ui.brief_offset >= n { n - 1u64 } else { state.ui.brief_offset }
+    let acc: f32 = 0.0
+    let count = 0u64
+    let i = off
+    while i < n && acc < 400.0 {
+        acc += blocks[i].height
+        count += 1u64
+        i += 1u64
+    }
+    if count == 0u64 { return 1u64 }
+    return count
+}
+
+fn dui_reader_header_block(state: DState, mut v: ui.View<DMsg>, p: DuiPalette, ix: u64) {
+    let title_st = v.style(ui.Style {
+        font: ui.Font { line_height: 31.0, ..ui.Font.sized(24.0, ui.FACE_SEMIBOLD) }
+        color: .Some(p.bright)
+    })
+    let meta_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+        color: .Some(p.muted)
+    })
+    let url_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_MONO)
+        color: .Some(p.subtle)
+        hover_color: .Some(p.accent)
+    })
+    let src_bg = ui.Color.over_srgb(p.bg, p.accent, 0.22)
+    v.text("r_title", state.ui.items[ix].item.title, title_st)
+    v.row("r_meta", ui.Box { w: .Fill, h: .Hug, gap: 7.0, align: .Center }, |mut v| {
+        dui_pill(mut v, p, "r_src", dui_clip(dui_item_source_label(state.ui.items[ix]), 14), p.accent_soft, src_bg)
+        let author = state.ui.items[ix].item.author
+        if !author.is_empty() {
+            v.text("r_author", "by ${dui_clip(author, 14)}", meta_st)
+        }
+        v.text("r_age", "${age_text(state.ui.items[ix].item.published_at, state.ui.now)} ago", meta_st)
+        if state.ui.items[ix].item.engagement > 0i64 {
+            v.text("r_eng", "· ${compact_count(state.ui.items[ix].item.engagement)} pts", meta_st)
+        }
+    })
+    v.text("r_url", state.ui.items[ix].item.url, url_st)
+    v.on_click(DMsg.OpenUrl)
+    dui_hdiv(mut v, p)
+}
+
+fn dui_reader_content(state: DState, mut v: ui.View<DMsg>, p: DuiPalette, ix: u64) {
+    dui_reader_action_bar(state, mut v, p, ix)
+    let blocks = dui_reader_blocks(state, ix)
+    let max_off = dui_reader_scroll_max_blocks(blocks)
+    let start = if state.ui.reader_offset > max_off { max_off } else { state.ui.reader_offset }
+    let wrap_st = v.style(ui.Style {
+        pad: ui.Insets { left: 24.0, right: 24.0, top: 22.0, bottom: 32.0 }
+    })
+    let clip_st = v.style(ui.Style { clip_children: true })
+    v.col("reader_body_wrap", ui.Box { w: .Fill, h: .Fill, style: wrap_st }, |mut v| {
+        v.col("reader_scroll_viewport", ui.Box { w: .Fill, h: .Fill, style: clip_st }, |mut v| {
+            v.row("reader_center", ui.Box { w: .Fill, h: .Hug, justify: .Center }, |mut v| {
+                v.col("reader_col", ui.Box { w: .Fill, max_w: 760.0, h: .Hug, gap: 10.0 }, |mut v| {
+                    for bi in start..blocks.len() {
+                        let b = blocks[bi].clone()
+                        match b.kind {
+                            .Header => dui_reader_header_block(state, mut v, p, ix),
+                            .Image => dui_reader_native_image(state, mut v, p),
+                            .AiCard => dui_reader_ai_card(state, mut v, p, ix),
+                            .AiLoading => {
+                                let generating_st = v.style(ui.Style {
+                                    bg: .Some(p.card)
+                                    border_w: 1.0
+                                    border: .Some(ui.Color.over_srgb(p.card, p.accent, 0.38))
+                                    radius: 11.0
+                                    pad: ui.Insets.all(16.0)
+                                    fade_enter: true
+                                    enter_dy: 8.0
+                                    animate: true
+                                })
+                                let prov = provider_display(state.ui)
+                                v.col("ai_loading_card", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: generating_st }, |mut v| {
+                                    dui_spinner_row(mut v, p, "ai_wait", "Writing AI summary with ${prov}…", p.accent)
+                                    dui_skeleton_lines(mut v, p, "ai_skel", 3u64, 420.0)
+                                })
+                            },
+                            .ErrorCard => dui_reader_error_card(state, mut v, p),
+                            .Loading => {
+                                v.col("reader_loading_card", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
+                                    dui_spinner_row(mut v, p, "reader_loading", "Loading full article…", p.accent)
+                                    dui_skeleton_lines(mut v, p, "reader_skel", 4u64, 460.0)
+                                })
+                            },
+                            .Md => dui_md_render_block(mut v, p, "rmd_${bi}", DuiMdBlock { kind: b.md_kind, text: b.text.clone(), height: b.height }),
+                            .Summary => {
+                                let note_st = v.style(ui.Style {
+                                    font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+                                    color: .Some(p.muted)
+                                })
+                                dui_section_label(mut v, p, "sum_lbl", "SUMMARY")
+                                dui_markdown_lines(mut v, p, b.text)
+                                if state.ui.reader_error.is_empty() {
+                                    v.text("sum_note", "Full article text isn't available — showing the summary.", note_st)
+                                }
+                            },
+                            .Empty => {
+                                let empty_st = v.style(ui.Style {
+                                    bg: .Some(p.card)
+                                    border_w: 1.0
+                                    border: .Some(p.border)
+                                    radius: 10.0
+                                    pad: ui.Insets.all(14.0)
+                                })
+                                let empty_txt = v.style(ui.Style {
+                                    font: ui.Font { line_height: 19.0, ..ui.Font.sized(13.0, ui.FACE_REGULAR) }
+                                    color: .Some(p.muted)
+                                })
+                                v.col("reader_no_body", ui.Box { w: .Fill, h: .Hug, style: empty_st }, |mut v| {
+                                    v.text("t", "No article text is cached yet. Press Reload to fetch it or Open to read it in your browser.", empty_txt)
+                                })
+                            },
+                        }
+                    }
+                })
+            })
+        })
+        v.on_input(|move e| dui_wheel_reply(DeskPane.Reader, e))
+    })
+}
+
+fn dui_reader(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
+    let pane_st = v.style(ui.Style {
+        bg: .Some(p.bg)
+        border_w: 1.0
+        border: .Some(if state.pane == DeskPane.Reader { p.accent.with_alpha(0.65) } else { p.bg })
+    })
+    v.col("reader_pane", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: pane_st }, |mut v| {
+        if dui_find_index(state.ui, state.ui.reader_item) is .Some(ix) {
+            dui_reader_content(state, mut v, p, ix)
+        } else {
+            dui_reader_missing(mut v, p)
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Brief pane
+// ---------------------------------------------------------------------------
+
+fn dui_brief(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
+    let pane_st = v.style(ui.Style {
+        bg: .Some(p.bg)
+        border_w: 1.0
+        border: .Some(if state.pane == DeskPane.Reader { p.accent.with_alpha(0.65) } else { p.bg })
+    })
+    let bar_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        pad: ui.Insets { left: 12.0, right: 12.0, top: 8.0, bottom: 8.0 }
+    })
+    let wrap_st = v.style(ui.Style {
+        pad: ui.Insets { left: 24.0, right: 24.0, top: 22.0, bottom: 32.0 }
+    })
+    let title_st = v.style(ui.Style {
+        font: ui.Font { line_height: 31.0, ..ui.Font.sized(24.0, ui.FACE_SEMIBOLD) }
+        color: .Some(p.bright)
+    })
+    let meta_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+        color: .Some(p.muted)
+    })
+    let empty_title = v.style(ui.Style {
+        font: ui.Font.aligned(16.0, ui.FACE_SEMIBOLD, .Center)
+        color: .Some(p.text)
+    })
+    let empty_detail = v.style(ui.Style {
+        font: ui.Font.aligned(12.5, ui.FACE_REGULAR, .Center)
+        color: .Some(p.muted)
+    })
+    let prov_id = state.ui.brief_provider
+    let prov = if prov_id.is_empty() { provider_display(state.ui) } else { provider_label(prov_id) }
+    let day = if state.ui.brief_day.is_empty() { "Today".clone() } else { state.ui.brief_day.clone() }
+    v.col("brief_pane", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: pane_st }, |mut v| {
+        v.col("brief_bar", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: bar_st }, |mut v| {
+            v.row("brief_bar_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                dui_btn(mut v, p, "brief_back", "← Feed", .Ghost, DMsg.BackFeed)
+                dui_btn(mut v, p, "brief_save", "Save brief to Obsidian", .Secondary, DMsg.SaveNote)
+                dui_btn(mut v, p, "brief_regen", "Regenerate", .Secondary, DMsg.Brief)
+                v.spacer("sp", ui.Sizing.Fill, .Fixed { pt: 0.0 })
+                if state.ui.ai_running || state.ui.brief_loading {
+                    ui.kit.spinner(mut v, "spin", 13.0, p.accent)
+                }
+            })
+            dui_hdiv(mut v, p)
+        })
+        v.col("brief_body_wrap", ui.Box { w: .Fill, h: .Fill, style: wrap_st }, |mut v| {
+            let clip_st = v.style(ui.Style { clip_children: true })
+            v.col("brief_scroll_viewport", ui.Box { w: .Fill, h: .Fill, style: clip_st }, |mut v| {
+                v.row("brief_center", ui.Box { w: .Fill, h: .Hug, justify: .Center }, |mut v| {
+                    v.col("brief_col", ui.Box { w: .Fill, max_w: 760.0, h: .Hug, gap: 10.0 }, |mut v| {
+                        v.text("b_title", "Daily brief", title_st)
+                        v.row("b_meta", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                            dui_pill(mut v, p, "b_day", day, p.accent_soft, ui.Color.over_srgb(p.bg, p.accent, 0.22))
+                            v.text("b_prov", "· ${prov}", meta_st)
+                        })
+                        dui_hdiv(mut v, p)
+                        if state.ui.brief_loading {
+                            v.col("brief_loading_card", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
+                                dui_spinner_row(mut v, p, "brief_loading", "Writing today's brief with ${prov}…", p.accent)
+                                dui_skeleton_lines(mut v, p, "brief_skel", 4u64, 440.0)
+                            })
+                        } else if !state.ui.brief_text.is_empty() {
+                            let blocks = dui_brief_blocks(state)
+                            let max_off = dui_brief_scroll_max(state)
+                            let start = if state.ui.brief_offset > max_off { max_off } else { state.ui.brief_offset }
+                            for bi in start..blocks.len() {
+                                dui_md_render_block(mut v, p, "bmd_${bi}", blocks[bi])
+                            }
+                        } else {
+                            v.col("brief_empty", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+                                v.text_box("et", "No brief yet", .Fixed { pt: 340.0 }, .Hug, empty_title)
+                                v.text_box("ed", "Generate a brief from the top stories in your current feed and search.", .Fixed { pt: 360.0 }, .Hug, empty_detail)
+                                dui_btn(mut v, p, "brief_gen", "Generate brief", .Primary, DMsg.Brief)
+                            })
+                        }
+                    })
+                })
+            })
+            v.on_input(|move e| dui_wheel_reply(DeskPane.Reader, e))
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Repository browser pane
+// ---------------------------------------------------------------------------
+
+fn dui_repo_filter(tree: Vec<RepoEntry>, dir: str) -> Vec<RepoEntry> {
+    let out = Vec.new<RepoEntry>()
+    let prefix = if dir.is_empty() { "".clone() } else { "${dir}/" }
+    for e in tree {
+        let p = e.path
+        let ok = false
+        if dir.is_empty() {
+            ok = true
+        } else if p.starts_with(prefix) {
+            let rest = p[prefix.len()..]
+            ok = true
+            let i = 0u64
+            while i < rest.len() {
+                if rest.byte(i) == '/' { ok = false; break }
+                i += 1u64
+            }
+        }
+        if ok {
+            out.push(RepoEntry { path: p.clone(), kind: e.kind.clone(), size: e.size })
+        }
+    }
+    return out
+}
+
+fn dui_repo_entry_row(mut v: ui.View<DMsg>, p: DuiPalette, ix: u64, path: str, is_dir: bool, size: u64, selected: bool) {
+    let bg = if selected { ui.Color.over_srgb(p.bg, p.accent, 0.17) } else { ui.Color.clear() }
+    let row_st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(ui.Color.over_srgb(p.bg, p.text, 0.06))
+        pressed_bg: .Some(ui.Color.over_srgb(p.bg, p.text, 0.11))
+        radius: 7.0
+        pad: ui.Insets.xy(10.0, 7.0)
+    })
+    let glyph_st = v.style(ui.Style {
+        font: ui.Font.aligned(11.0, ui.FACE_SEMIBOLD, .Center)
+        color: .Some(if is_dir { p.accent } else { p.subtle })
+    })
+    let name_st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, if is_dir { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+        color: .Some(if selected { p.bright } else if is_dir { p.accent_soft } else { p.text })
+    })
+    let size_st = v.style(ui.Style {
+        font: ui.Font.aligned(11.0, ui.FACE_REGULAR, .Right)
+        color: .Some(p.subtle)
+    })
+    let base = dui_path_base(path)
+    let display = if is_dir { "${base}/" } else { base.clone() }
+    v.row("entry_${ix}", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: row_st }, |mut v| {
+        v.on_click(DMsg.RepoEntry { path: path.clone(), is_dir: is_dir })
+        v.text_box("glyph", if is_dir { "▸" } else { "·" }, .Fixed { pt: 14.0 }, .Hug, glyph_st)
+        v.text_box("name", display, .Fill, .Hug, name_st)
+        if !is_dir && size > 0u64 {
+            v.text("size", dui_size(size), size_st)
+        }
+    })
+}
+
+fn dui_repo_code_line(mut v: ui.View<DMsg>, p: DuiPalette, ix: u64, line: str, ln_st: ui.StyleId, code_st: ui.StyleId) {
+    let _ = p
+    v.row("ln_${ix}", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Start }, |mut v| {
+        v.text_box("n", "${ix + 1u64}", .Fixed { pt: 44.0 }, .Hug, ln_st)
+        v.text_box("code", line, .Fill, .Hug, code_st)
+    })
+}
+
+pub const DUI_REPO_WINDOW_ROWS: u64 = 12u64
+pub const DUI_REPO_FILE_ROWS: u64 = 22u64
+
+pub fn dui_repo_entries(state: DState) -> Vec<RepoEntry> {
+    let repo = state.ui.repo
+    if !repo.listing.is_empty() { return repo.listing.clone() }
+    return dui_repo_filter(repo.tree, repo.dir)
+}
+
+pub fn dui_repo_file_lines(repo: RepoState) -> Vec<str> {
+    let out = Vec.with_capacity<str>(32u64)
+    if !repo.file_lines.is_empty() {
+        for line in repo.file_lines { out.push(line.clone()) }
+        return out
+    }
+    if repo.file_text.is_empty() { return out }
+    for line in std.text.split(repo.file_text, "\n") { out.push(line.clone()) }
+    return out
+}
+
+fn dui_repo_file_view(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
+    let repo = state.ui.repo
+    let line_pad = v.style(ui.Style {
+        pad: ui.Insets { left: 18.0, right: 18.0, top: 8.0, bottom: 18.0 }
+    })
+    let ln_st = v.style(ui.Style {
+        font: ui.Font.aligned(12.0, ui.FACE_MONO, .Right)
+        color: .Some(p.subtle)
+    })
+    let code_st = v.style(ui.Style {
+        font: ui.Font { line_height: 18.0, ..ui.Font.sized(12.5, ui.FACE_MONO) }
+        color: .Some(p.text)
+    })
+    v.col("repo_file_wrap", ui.Box { w: .Fill, h: .Fill, style: line_pad }, |mut v| {
+        if repo.file_loading {
+            dui_spinner_row(mut v, p, "repo_file_loading", "Loading ${dui_clip(repo.file_path, 42)}…", p.accent)
+        } else if !repo.file_error.is_empty() {
+            dui_error_card(mut v, p, "repo_file_error", "Could not load this file", repo.file_error, DMsg.RepoReload)
+        } else if repo.file_lines.is_empty() && repo.file_text.is_empty() {
+            let empty_st = v.style(ui.Style {
+                font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+                color: .Some(p.muted)
+            })
+            v.text("repo_file_empty", "This file is empty.", empty_st)
+        } else {
+            if repo.file_truncated {
+                let trunc_st = v.style(ui.Style {
+                    font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+                    color: .Some(p.warn)
+                })
+                v.text("repo_truncated", "Preview truncated — showing the first part of this file.", trunc_st)
+            }
+            let lines = dui_repo_file_lines(repo)
+            let n = lines.len()
+            let max_off = if n > DUI_REPO_FILE_ROWS { n - DUI_REPO_FILE_ROWS } else { 0u64 }
+            let start = if repo.file_offset > max_off { max_off } else { repo.file_offset }
+            let end = if start + DUI_REPO_FILE_ROWS > n { n } else { start + DUI_REPO_FILE_ROWS }
+            let clip_st = v.style(ui.Style { clip_children: true })
+            v.col("repo_file_scroll", ui.Box { w: .Fill, h: .Fill, style: clip_st }, |mut v| {
+                v.col("repo_file_rows", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                    for i in start..end {
+                        dui_repo_code_line(mut v, p, i, lines[i], ln_st, code_st)
+                    }
+                })
+                v.on_input(|move e| dui_wheel_reply(DeskPane.Reader, e))
+            })
+        }
+    })
+}
+
+fn dui_repo_browse_view(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
+    let repo = state.ui.repo
+    let list_pad = v.style(ui.Style {
+        pad: ui.Insets { left: 18.0, right: 18.0, top: 8.0, bottom: 18.0 }
+    })
+    let crumb_st = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_MEDIUM)
+        color: .Some(p.accent)
+    })
+    let crumb = if repo.dir.is_empty() { "/".clone() } else { "/${repo.dir}/" }
+    let empty_txt = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        color: .Some(p.muted)
+    })
+    if repo.loading {
+        v.col("repo_loading_wrap", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, justify: .Center, style: list_pad }, |mut v| {
+            ui.kit.spinner(mut v, "spin", 20.0, p.accent)
+            v.text("t", "Loading repository tree…", crumb_st)
+            dui_skeleton_lines(mut v, p, "repo_skel", 3u64, 240.0)
+        })
+    } else if !repo.error.is_empty() {
+        v.col("repo_error_wrap", ui.Box { w: .Fill, h: .Hug, style: list_pad }, |mut v| {
+            dui_error_card(mut v, p, "repo_error_card", "Could not load repository", repo.error, DMsg.RepoReload)
+        })
+    } else {
+        let entries = dui_repo_entries(state)
+        if entries.is_empty() {
+            let msg = if repo.dir.is_empty() { "No files in this repository." } else { "This directory is empty." }
+            v.col("repo_empty_wrap", ui.Box { w: .Fill, h: .Fill, gap: 10.0, align: .Center, justify: .Center, style: list_pad }, |mut v| {
+                v.text("crumb", crumb, crumb_st)
+                v.text("empty", msg, empty_txt)
+            })
+        } else {
+            v.col("repo_list_wrap", ui.Box { w: .Fill, h: .Fill, style: list_pad }, |mut v| {
+                v.row("repo_crumb_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                    v.text("crumb", crumb, crumb_st)
+                    v.spacer("sp", .Fill, .Fixed { pt: 0.0 })
+                    v.text("count", "${entries.len()} entries", empty_txt)
+                })
+                let n = entries.len()
+                let max_off = if n > DUI_REPO_WINDOW_ROWS { n - DUI_REPO_WINDOW_ROWS } else { 0u64 }
+                let start = if repo.offset > max_off { max_off } else { repo.offset }
+                let end = if start + DUI_REPO_WINDOW_ROWS > n { n } else { start + DUI_REPO_WINDOW_ROWS }
+                let clip_st = v.style(ui.Style { clip_children: true })
+                v.col("repo_tree_scroll", ui.Box { w: .Fill, h: .Fill, gap: 3.0, style: clip_st }, |mut v| {
+                    for i in start..end {
+                        let e = entries[i]
+                        let is_dir = e.kind == "dir"
+                        dui_repo_entry_row(mut v, p, i, e.path, is_dir, e.size, i == repo.sel)
+                    }
+                })
+                v.on_input(|move e| dui_wheel_reply(DeskPane.Reader, e))
+            })
+        }
+    }
+}
+
+fn dui_repo(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
+    let repo = state.ui.repo
+    let pane_st = v.style(ui.Style {
+        bg: .Some(p.bg)
+        border_w: 1.0
+        border: .Some(if state.pane == DeskPane.Reader { p.accent.with_alpha(0.65) } else { p.bg })
+    })
+    let bar_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        pad: ui.Insets { left: 12.0, right: 12.0, top: 8.0, bottom: 8.0 }
+    })
+    let head_st = v.style(ui.Style {
+        pad: ui.Insets { left: 20.0, right: 20.0, top: 14.0, bottom: 10.0 }
+    })
+    let repo_name_st = v.style(ui.Style {
+        font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD)
+        color: .Some(p.bright)
+    })
+    let desc_st = v.style(ui.Style {
+        font: ui.Font { line_height: 18.0, ..ui.Font.sized(12.5, ui.FACE_REGULAR) }
+        color: .Some(p.muted)
+    })
+    let meta_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+        color: .Some(p.muted)
+    })
+    let warn_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+        color: .Some(p.warn)
+    })
+    let is_file = state.ui.mode == Mode.RepoFile
+    let has_dir = !repo.dir.is_empty()
+    let display_repo = if repo.repo.is_empty() { "Repository".clone() } else { repo.repo.clone() }
+    v.col("repo_pane", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: pane_st }, |mut v| {
+        v.col("repo_bar", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: bar_st }, |mut v| {
+            v.row("repo_bar_row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+                dui_btn(mut v, p, "repo_back", "← Back", .Ghost, DMsg.RepoUp)
+                if !is_file && has_dir {
+                    dui_btn(mut v, p, "repo_up", "Up", .Secondary, DMsg.RepoUp)
+                }
+                dui_btn(mut v, p, "repo_reload", "Reload", .Secondary, DMsg.RepoReload)
+                v.spacer("sp", ui.Sizing.Fill, .Fixed { pt: 0.0 })
+                if repo.loading || repo.file_loading {
+                    ui.kit.spinner(mut v, "spin", 13.0, p.accent)
+                }
+            })
+            dui_hdiv(mut v, p)
+        })
+        v.col("repo_head", ui.Box { w: .Fill, h: .Hug, gap: 5.0, style: head_st }, |mut v| {
+            if is_file {
+                v.text("repo_file_path", "${display_repo}/${repo.file_path}", repo_name_st)
+                v.row("repo_file_meta", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                    if !repo.branch.is_empty() {
+                        dui_pill(mut v, p, "branch", repo.branch, p.accent_soft, p.accent.with_alpha(0.18))
+                    }
+                    if !repo.file_loading && repo.file_error.is_empty() {
+                        let n = if !repo.file_lines.is_empty() { repo.file_lines.len() } else { 0u64 }
+                        v.text("lines", "${n} lines", meta_st)
+                    }
+                    if repo.file_truncated {
+                        v.text("trunc", "truncated", warn_st)
+                    }
+                })
+            } else {
+                v.row("repo_title_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                    v.text("repo_name", display_repo, repo_name_st)
+                    if !repo.branch.is_empty() {
+                        dui_pill(mut v, p, "branch", repo.branch, p.accent_soft, p.accent.with_alpha(0.18))
+                    }
+                    if !repo.language.is_empty() {
+                        v.text("lang", repo.language, meta_st)
+                    }
+                    if repo.stars > 0i64 {
+                        v.text("stars", "★ ${compact_count(repo.stars)}", meta_st)
+                    }
+                    v.spacer("sp", .Fill, .Fixed { pt: 0.0 })
+                    if repo.truncated {
+                        v.text("trunc", "tree truncated", warn_st)
+                    }
+                })
+                if !repo.description.is_empty() {
+                    v.text("repo_desc", repo.description, desc_st)
+                }
+            }
+        })
+        dui_hdiv(mut v, p)
+        if is_file {
+            dui_repo_file_view(state, mut v, p)
+        } else {
+            dui_repo_browse_view(state, mut v, p)
+        }
+    })
+}
+
+fn dui_reader_pane(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
+    match state.ui.mode {
+        .Reader => dui_reader(state, mut v, p)
+        .Brief => dui_brief(state, mut v, p)
+        .RepoBrowse => dui_repo(state, mut v, p)
+        .RepoFile => dui_repo(state, mut v, p)
+        _ => dui_feed_promo(state, mut v, p)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Status bar
+// ---------------------------------------------------------------------------
+
+pub fn dui_is_loading(state: DState) -> bool {
+    return state.ui.refresh_running
+        || state.ui.ai_running
+        || state.ui.brief_loading
+        || state.ui.reader_loading
+        || state.ui.repo.loading
+        || state.ui.repo.file_loading
+        || state.native_image_loading
+        || state.native_image_upload_pending
+}
+
+fn dui_status_bar(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
+    let bar_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        pad: ui.Insets { left: 16.0, right: 16.0, top: 0.0, bottom: 0.0 }
+    })
+    let c = dui_counts(state.ui.items)
+    let tone_col = dui_tone_color(p, state.ui.status_tone)
+    let has_status = !state.ui.status.is_empty()
+    let txt_col = if has_status { tone_col } else { p.muted }
+    let msg = if has_status { state.ui.status.clone() } else { "Ready".clone() }
+    let msg_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+        color: .Some(txt_col)
+    })
+    let counts_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+        color: .Some(p.muted)
+    })
+    let errs = error_status_count(state.ui)
+    let prov = provider_display(state.ui)
+    let loading = dui_is_loading(state)
+    v.col("status_wrap", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }, |mut v| {
+        dui_hdiv(mut v, p)
+        v.row("status_bar", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center, style: bar_st }, |mut v| {
+            if loading {
+                dui_pulse_dot(mut v, p, "status_dot", tone_col, 9.0)
+                dui_loading_rail(mut v, p, "status_rail", 46.0)
+            } else {
+                dui_dot(mut v, p, "status_dot", if has_status { tone_col } else { p.subtle }, 7.0)
+            }
+            v.text_box("status_msg", msg, .Fill, .Hug, msg_st)
+            if errs > 0u64 {
+                let err_row = v.style(ui.Style {
+                    bg: .Some(p.danger.with_alpha(0.16))
+                    hover_bg: .Some(p.danger.with_alpha(0.26))
+                    border_w: 1.0
+                    border: .Some(p.danger.with_alpha(0.4))
+                    radius: 99.0
+                    corners: .Capsule
+                    pad: ui.Insets.xy(8.0, 2.0)
+                })
+                let err_txt = v.style(ui.Style {
+                    font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+                    color: .Some(p.danger)
+                })
+                v.row("status_errs", ui.Box { w: .Hug, h: .Hug, align: .Center, style: err_row }, |mut v| {
+                    v.on_click(DMsg.OpenSources)
+                    let label = if errs == 1u64 { "1 source error".clone() } else { "${errs} source errors".clone() }
+                    v.text("t", label, err_txt)
+                })
+            }
+            v.text("focus_pane", "Focus: ${desk_pane_name(state.pane)}", counts_st)
+            v.text("counts", "· ${c.total} stories · unread ${c.unread} · saved ${c.saved} · AI ${prov}", counts_st)
+        })
+    })
+}
+
+fn dui_toast_card(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
+    let ink = dui_tone_color(p, state.toast_tone)
+    let bg = ui.Color.over_srgb(p.card, ink, 0.16)
+    let card_st = v.style(ui.Style {
+        bg: .Some(bg)
+        border_w: 1.0
+        border: .Some(ink.with_alpha(0.55))
+        radius: 10.0
+        pad: ui.Insets.xy(14.0, 10.0)
+        shadow_blur: 18.0
+        shadow_dy: 6.0
+        shadow_alpha: 0.35
+        fade_enter: true
+        fade_exit: true
+        enter_dy: 18.0
+        animate: true
+    })
+    let title_st = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+        color: .Some(p.bright)
+    })
+    let detail_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+        color: .Some(p.muted)
+    })
+    let close_st = v.style(ui.Style {
+        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+        color: .Some(p.muted)
+    })
+    let glyph = match state.toast_tone {
+        .Success => "✓".clone(),
+        .Warning => "!".clone(),
+        .Error => "×".clone(),
+        _ => "i".clone(),
+    }
+    v.row("toast_card_${state.toast_seq}", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center, style: card_st }, |mut v| {
+        v.on_click(DMsg.ToastDismiss)
+        let glyph_st = v.style(ui.Style {
+            font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+            color: .Some(ink)
+        })
+        v.text("toast_glyph", glyph, glyph_st)
+        dui_pulse_dot(mut v, p, "toast_dot", ink, 9.0)
+        v.col("toast_text", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }, |mut v| {
+            v.text("toast_title", state.toast_title, title_st)
+            if !state.toast_detail.is_empty() {
+                v.text("toast_detail", dui_clip(state.toast_detail, 78), detail_st)
+            }
+        })
+        v.text("toast_close", "×", close_st)
+    })
+}
+
+fn dui_toast_layer(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
+    if state.toast_title.is_empty() { return }
+    let layer_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: false
+        pad: ui.Insets { left: 0.0, right: 22.0, top: 0.0, bottom: 46.0 }
+    })
+    v.col("toast_layer", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, style: layer_st }, |mut v| {
+        dui_toast_card(state, mut v, p)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Modals
+// ---------------------------------------------------------------------------
+
+fn dui_modal_scroll_style(p: DuiPalette) -> ui.Style {
+    return ui.Style {
+        bg: .Some(p.bg.with_alpha(0.4))
+        border_w: 1.0
+        border: .Some(p.border.with_alpha(0.9))
+        radius: 8.0
+        pad: ui.Insets.xy(6.0, 6.0)
+    }
+}
+
+fn dui_modal_row(mut v: ui.View<DMsg>, p: DuiPalette, key: str, title: str, sub: str, trailing: str, active: bool, enabled: bool, focused: bool, move msg: DMsg) {
+    let bg = if active { p.accent.with_alpha(0.20) } else { ui.Color.clear() }
+    let row_st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: (if enabled { .Some(p.text.with_alpha(0.07)) } else { .None })
+        pressed_bg: (if enabled { .Some(p.text.with_alpha(0.12)) } else { .None })
+        border_w: (if focused { 1.0 } else { 0.0 })
+        border: .Some(if focused { p.accent.with_alpha(0.75) } else { ui.Color.clear() })
+        radius: 7.0
+        pad: ui.Insets.xy(10.0, 7.0)
+        opacity: (if enabled { 1.0 } else { 0.55 })
+    })
+    let mark_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+        color: .Some(if active { p.accent } else { p.subtle })
+    })
+    let title_st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+        color: .Some(if active { p.accent_soft } else { p.text })
+    })
+    let sub_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+        color: .Some(p.muted)
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: row_st }, |mut v| {
+        if enabled {
+            v.on_click(move msg)
+        }
+        v.text_box("mark", if active { "●" } else { "○" }, .Fixed { pt: 14.0 }, .Hug, mark_st)
+        v.col("texts", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
+            v.text("title", title, title_st)
+            if !sub.is_empty() {
+                v.text("sub", sub, sub_st)
+            }
+        })
+        if !trailing.is_empty() {
+            let tfg = if active { p.accent_soft } else if !enabled { p.danger } else { p.muted }
+            let tbg = if active { p.accent.with_alpha(0.25) } else { p.text.with_alpha(0.08) }
+            dui_pill(mut v, p, "trail", trailing, tfg, tbg)
+        }
+    })
+}
+
+fn dui_accounts_body(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
+    let active_prov = current_provider_id(state.ui)
+    let note_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+        color: .Some(p.muted)
+    })
+    let sec_st = v.style(ui.Style {
+        font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD)
+        color: .Some(p.accent)
+    })
+    let cur_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+        color: .Some(p.accent_soft)
+    })
+    let scroll_st = v.style(dui_modal_scroll_style(p))
+    let small_note = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+        color: .Some(p.subtle)
+    })
+    let cur_model = state.ui.models.lookup("opencode".clone()) ?? ""
+    let cur_display = if cur_model.is_empty() { "CLI default".clone() } else { dui_clip(cur_model, 28) }
+    v.col("accounts_body", ui.Box { w: .Fill, h: .Hug, gap: 9.0 }, |mut v| {
+        v.text("acc_intro", "Choose a provider, model and OpenCode account. Choices are saved to your config.", note_st)
+        v.text("prov_lbl", "AI PROVIDER", sec_st)
+        if state.ui.providers.is_empty() {
+            v.text("prov_none", "No AI providers detected. Install Claude, Gemini, OpenCode or Codex.", small_note)
+        } else {
+            for i in 0..state.ui.providers.len() {
+                let pname = state.ui.providers[i].label
+                let pid = state.ui.providers[i].id
+                let avail = state.ui.providers[i].available
+                let is_active = !active_prov.is_empty() && pid == active_prov
+                let trailing = if !avail { "Not installed".clone() } else if is_active { "Active".clone() } else { pid.clone() }
+                dui_modal_row(mut v, p, "prov_${i}", pname, "CLI · ${pid}", trailing, is_active, avail, false, DMsg.ProviderSet { ix: i })
+            }
+        }
+        v.row("model_head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            v.text("lbl", "OPENCODE MODEL", sec_st)
+            dui_pill(mut v, p, "mcount", "${state.ui.opencode_models.len()} models · scroll", p.muted, p.text.with_alpha(0.08))
+            v.spacer("sp", ui.Sizing.Fill, .Fixed { pt: 0.0 })
+            v.text("cur", cur_display, cur_st)
+        })
+        v.scroll("model_scroll", ui.Box { w: .Fill, h: .Fixed { pt: 156.0 }, gap: 2.0, style: scroll_st }, |mut v| {
+            dui_modal_row(mut v, p, "model_default", "CLI default", "Use OpenCode's configured default model", "", cur_model.is_empty(), true, false, DMsg.ModelSet { provider: "opencode".clone(), model: "".clone() })
+            if state.ui.opencode_models.is_empty() {
+                v.text("models_none", "No models reported by the opencode CLI.", small_note)
+            } else {
+                for i in 0..state.ui.opencode_models.len() {
+                    let m = state.ui.opencode_models[i]
+                    let sel = !cur_model.is_empty() && cur_model == m
+                    let trailing = if sel { "Active".clone() } else { "".clone() }
+                    dui_modal_row(mut v, p, "model_${i}", dui_clip(m, 42), "", trailing, sel, true, false, DMsg.ModelSet { provider: "opencode".clone(), model: m.clone() })
+                }
+            }
+        })
+        v.text("acct_lbl", "OPENCODE ACCOUNTS", sec_st)
+        if state.ui.opencode_accounts.is_empty() {
+            v.text("acct_none", "No OpenCode accounts found. Run `opencode auth login` to add one.", small_note)
+        } else {
+            v.scroll("acct_scroll", ui.Box { w: .Fill, h: .Fixed { pt: 104.0 }, gap: 2.0, style: scroll_st }, |mut v| {
+                for i in 0..state.ui.opencode_accounts.len() {
+                    let a = state.ui.opencode_accounts[i]
+                    let is_active = match state.ui.active_accounts.lookup(a.integration.clone()) {
+                        .Some(cur) => cur == a.id,
+                        .None => false,
+                    }
+                    let trailing = if is_active { "Active".clone() } else { "".clone() }
+                    let sub = "${a.integration_name} · …${short_cred(a.id)}"
+                    dui_modal_row(mut v, p, "acct_${i}", a.label, sub, trailing, is_active, true, false, DMsg.AccountSwitch { integration: a.integration.clone(), credential: a.id.clone() })
+                }
+            })
+        }
+        v.row("accounts_foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            let path_txt = if state.ui.config_path.is_empty() { "Saved to config.toml automatically".clone() } else { "Saved to ${dui_clip(state.ui.config_path, 36)}".clone() }
+            v.text_box("saved_note", path_txt, .Fill, .Hug, small_note)
+            dui_btn(mut v, p, "accounts_tokens", "API tokens", .Secondary, DMsg.OpenTokens)
+            dui_btn(mut v, p, "accounts_done", "Done", .Primary, DMsg.CloseModal)
+        })
+    })
+}
+
+fn dui_help_group(mut v: ui.View<DMsg>, p: DuiPalette, key: str, label: str) {
+    let st = v.style(ui.Style {
+        font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD)
+        color: .Some(p.accent)
+    })
+    v.text(key, label, st)
+}
+
+fn dui_help_row(mut v: ui.View<DMsg>, p: DuiPalette, key: str, keys: str, desc: str) {
+    let chip_st = v.style(ui.Style {
+        bg: .Some(p.bg.with_alpha(0.65))
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 5.0
+        pad: ui.Insets.xy(6.0, 3.0)
+    })
+    let k_st = v.style(ui.Style {
+        font: ui.Font.aligned(11.0, ui.FACE_MONO, .Center)
+        color: .Some(p.accent_soft)
+    })
+    let d_st = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        color: .Some(p.text)
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+        v.row("chip", ui.Box { w: .Fixed { pt: 82.0 }, h: .Hug, align: .Center, justify: .Center, style: chip_st }, |mut v| {
+            v.text("keys", keys, k_st)
+        })
+        v.text_box("desc", desc, .Fill, .Hug, d_st)
+    })
+}
+
+pub fn dui_modal_panel_width(requested: f32, window_w: f32) -> f32 {
+    let avail = if std.f32.is_finite(window_w) && window_w > 0.0 { window_w - 64.0 } else { requested }
+    if requested <= 0.0 { return 0.0 }
+    if avail < 280.0 { return if requested < 280.0 { requested } else { 280.0 } }
+    if requested > avail { return avail }
+    return requested
+}
+
+fn dui_wide_modal(mut v: ui.View<DMsg>, key: str, open: bool, title: str, width: f32, window_w: f32, p: DuiPalette, move on_close: DMsg, body: |mut ui.View<DMsg>| -> ()) {
+    let panel_w = dui_modal_panel_width(width, window_w)
+    if !open { return }
+    let scrim = ui.Color.srgb(0u8, 0u8, 0u8, 0.56)
+    let stack_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(scrim)
+    })
+    v.stack(key, ui.Box { style: stack_st, w: .Fill, h: .Fill }, |mut v| {
+        let backdrop_st = v.style(ui.Style {
+            bg: .Some(ui.Color.clear())
+            pad: ui.Insets.zero()
+        })
+        v.rect("backdrop", ui.Box { style: backdrop_st, w: .Fill, h: .Fill })
+        v.on_click(on_close.clone())
+        v.decorative()
+        v.col("center", ui.Box.fill(), |mut v| {
+            v.spacer("top", .Fixed { pt: 0.0 }, .Fill)
+            v.row("middle", ui.Box { h: .Hug }, |mut v| {
+                v.spacer("left", .Fill, .Fixed { pt: 0.0 })
+                let panel_st = v.style(ui.Style {
+                    overlay: true
+                    blocks_input: true
+                    bg: .Some(p.surface)
+                    border_w: 1.0
+                    border: .Some(p.border)
+                    radius: 12.0
+                    pad: ui.Insets.all(20.0)
+                    fade_enter: true
+                    fade_exit: true
+                    enter_dy: 14.0
+                    animate: true
+                })
+                v.col("panel", ui.Box { style: panel_st, w: .Fixed { pt: panel_w }, h: .Hug, gap: 14.0 }, |mut v| {
+                    v.describe_dialog()
+                    v.key(ui.KeyIn.Escape, ui.Mods {}, on_close.clone())
+                    let title_st = v.style(ui.Style {
+                        font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD)
+                        color: .Some(p.bright)
+                    })
+                    v.text("title", title, title_st)
+                    body(mut v)
+                })
+                v.spacer("right", ui.Sizing.Fill, .Fixed { pt: 0.0 })
+            })
+            v.spacer("bottom", .Fixed { pt: 0.0 }, .Fill)
+        })
+    })
+}
+
+fn dui_help_section(mut v: ui.View<DMsg>, p: DuiPalette, key: str, label: str, rows: Vec<(str, str)>) {
+    let head_st = v.style(ui.Style {
+        font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD)
+        color: .Some(p.accent)
+    })
+    v.text(key, label, head_st)
+    for i in 0..rows.len() {
+        dui_help_row(mut v, p, "${key}_${i}", rows[i].0, rows[i].1)
+    }
+}
+
+fn dui_help_body(mut v: ui.View<DMsg>, p: DuiPalette) {
+    let intro_st = v.style(ui.Style {
+        font: ui.Font { line_height: 17.0, ..ui.Font.sized(11.5, ui.FACE_REGULAR) }
+        color: .Some(p.muted)
+    })
+    let tip_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+        color: .Some(p.subtle)
+    })
+    v.col("help_body", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }, |mut v| {
+        v.text("help_intro", "Everything works without a mouse. 1/2/3 focus Sidebar, Feed and Reader; j/k and arrows act on the focused pane. Tab moves between buttons and fields; Enter activates; Esc closes.", intro_st)
+        v.row("help_cols", ui.Box { w: .Fill, h: .Hug, gap: 22.0, align: .Start }, |mut v| {
+            let nav = Vec.new<(str, str)>()
+            nav.push(("1 / 2 / 3".clone(), "Focus Sidebar / Feed / Reader".clone()))
+            nav.push(("h l / ← →".clone(), "Previous / next pane".clone()))
+            nav.push(("j k / ↓ ↑".clone(), "Move selection, or scroll article".clone()))
+            nav.push(("PgDn PgUp".clone(), "Page down / up while reading".clone()))
+            nav.push(("g G / Home End".clone(), "Jump to top / bottom".clone()))
+            nav.push(("Enter".clone(), "Open story / apply filter / open entry".clone()))
+            nav.push(("Esc".clone(), "Back to feed / close dialog".clone()))
+            nav.push(("Tab".clone(), "Move between buttons and fields".clone()))
+            nav.push(("Space".clone(), "Activate the focused button".clone()))
+            nav.push(("⌘Q".clone(), "Quit bloodnews".clone()))
+            let search = Vec.new<(str, str)>()
+            search.push(("/ or ⌘F".clone(), "Focus the search box".clone()))
+            search.push(("a".clone(), "AI summary (cached if present)".clone()))
+            search.push(("A".clone(), "Regenerate AI summary".clone()))
+            search.push(("B".clone(), "Daily brief from current feed".clone()))
+            v.col("help_left", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }, |mut v| {
+                dui_help_section(mut v, p, "hg_nav", "NAVIGATION", nav)
+                v.spacer("sp1", .Fill, .Fixed { pt: 4.0 })
+                dui_help_section(mut v, p, "hg_search", "SEARCH & AI", search)
+            })
+            let story = Vec.new<(str, str)>()
+            story.push(("s".clone(), "Star / unstar this story".clone()))
+            story.push(("S".clone(), "Save note to Obsidian vault".clone()))
+            story.push(("o".clone(), "Open story in browser".clone()))
+            story.push(("e".clone(), "Browse GitHub repository".clone()))
+            story.push(("d".clone(), "Delete this story".clone()))
+            story.push(("r".clone(), "Refresh all feeds".clone()))
+            let more = Vec.new<(str, str)>()
+            more.push(("c".clone(), "AI provider, model & tokens".clone()))
+            more.push(("m".clone(), "Manage sources & add RSS feeds".clone()))
+            more.push(("t".clone(), "Change the app theme".clone()))
+            more.push(("?".clone(), "Show this help".clone()))
+            more.push(("Sidebar".clone(), "Filter by source or topic".clone()))
+            more.push(("Wheel".clone(), "Scroll any pane, including the article".clone()))
+            v.col("help_right", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }, |mut v| {
+                dui_help_section(mut v, p, "hg_story", "STORY ACTIONS", story)
+                v.spacer("sp2", .Fill, .Fixed { pt: 4.0 })
+                dui_help_section(mut v, p, "hg_more", "MORE", more)
+            })
+        })
+        v.row("help_foot", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+            v.text_box("help_tip", "Psst — press t for themes (Tokyo Night, Gruvbox, Blood…) or click the logo 5 times / ⌥⇧B for the Blood surprise. Focus outline shows the active pane; 1/2/3 switches instantly.", .Fill, .Hug, tip_st)
+            dui_btn(mut v, p, "help_done", "Close", .Primary, DMsg.CloseModal)
+        })
+    })
+}
+
+fn dui_rss_feed_row(mut v: ui.View<DMsg>, p: DuiPalette, key: str, name: str, url: str, err: str) {
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.card.with_alpha(0.55))
+        border_w: 1.0
+        border: .Some(p.border.with_alpha(0.8))
+        radius: 7.0
+        pad: ui.Insets.xy(10.0, 6.0)
+    })
+    let name_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+        color: .Some(p.text)
+    })
+    let url_st = v.style(ui.Style {
+        font: ui.Font.sized(10.5, ui.FACE_REGULAR)
+        color: .Some(p.muted)
+    })
+    let err_st = v.style(ui.Style {
+        font: ui.Font.sized(10.5, ui.FACE_REGULAR)
+        color: .Some(p.danger)
+    })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: card_st }, |mut v| {
+        v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+            dui_dot(mut v, p, "dot", if err.is_empty() { p.accent } else { p.danger }, 6.0)
+            v.text("name", dui_clip(name, 34), name_st)
+        })
+        v.text("url", dui_clip(redact_url_secrets(url), 54), url_st)
+        if !err.is_empty() {
+            v.text("err", dui_clip(err, 56), err_st)
+        }
+    })
+}
+
+fn dui_status_modal_row(mut v: ui.View<DMsg>, p: DuiPalette, key: str, source: str, ok: bool, message: str) {
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.card.with_alpha(0.55))
+        border_w: 1.0
+        border: .Some(p.border.with_alpha(0.8))
+        radius: 7.0
+        pad: ui.Insets.xy(10.0, 6.0)
+    })
+    let name_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+        color: .Some(p.text)
+    })
+    let msg_st = v.style(ui.Style {
+        font: ui.Font.sized(10.5, ui.FACE_REGULAR)
+        color: .Some(if ok { p.muted } else { p.danger })
+    })
+    let sfg = if ok { p.ok } else { p.danger }
+    let sbg = if ok { p.ok.with_alpha(0.15) } else { p.danger.with_alpha(0.16) }
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: card_st }, |mut v| {
+        v.row("top", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+            dui_dot(mut v, p, "dot", sfg, 6.0)
+            v.text("name", dui_source_name(source), name_st)
+            v.spacer("sp", ui.Sizing.Fill, .Fixed { pt: 0.0 })
+            dui_pill(mut v, p, "state", if ok { "OK" } else { "Error" }, sfg, sbg)
+        })
+        if !message.is_empty() {
+            v.text("msg", dui_clip(message, 56), msg_st)
+        }
+    })
+}
+
+fn dui_preset_row(mut v: ui.View<DMsg>, p: DuiPalette, key: str, preset: FeedPreset, added: bool, focused: bool) {
+    let row_st = v.style(ui.Style {
+        bg: .Some(if focused { p.accent.with_alpha(0.15) } else { p.card.with_alpha(0.45) })
+        border_w: 1.0
+        border: .Some(if focused { p.accent.with_alpha(0.75) } else { p.border.with_alpha(0.75) })
+        radius: 7.0
+        pad: ui.Insets.xy(10.0, 5.0)
+    })
+    let name_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+        color: .Some(p.text)
+    })
+    let note_st = v.style(ui.Style {
+        font: ui.Font.sized(10.5, ui.FACE_REGULAR)
+        color: .Some(p.muted)
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center, style: row_st }, |mut v| {
+        v.col("texts", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
+            v.text("title", dui_clip(preset.name, 30), name_st)
+            v.text("note", dui_clip(preset.note, 44), note_st)
+        })
+        if added {
+            dui_btn_disabled(mut v, p, "added", "Added")
+        } else {
+            dui_btn(mut v, p, "add", "Add", .Secondary, DMsg.AddSuggestedFeed { id: preset.id.clone() })
+        }
+    })
+}
+
+pub fn dui_builtin_sources() -> Vec<str> {
+    let out = Vec.with_capacity<str>(7u64)
+    for id in ["hackernews", "devto", "github", "dailydev", "reddit", "x", "rss"] {
+        out.push(id.clone())
+    }
+    return out
+}
+
+pub fn dui_theme_ids() -> Vec<str> {
+    let out = Vec.with_capacity<str>(9u64)
+    for id in ["default", "tokyo-night", "catppuccin-mocha", "nord", "gruvbox", "dracula", "one-dark", "solarized-dark", "blood"] {
+        out.push(id.clone())
+    }
+    return out
+}
+
+pub fn dui_sources_modal_actions() -> u64 {
+    return dui_builtin_sources().len() + suggested_feeds().len()
+}
+
+pub fn dui_sources_modal_visible_rows() -> u64 {
+    return 5u64
+}
+
+pub fn dui_themes_visible_rows() -> u64 {
+    return 7u64
+}
+
+pub fn dui_sources_modal_action_row(sel: u64) -> u64 {
+    let b = dui_builtin_sources().len()
+    if sel < b { return 1u64 + sel }
+    return 9u64 + (sel - b)
+}
+
+fn dui_sources_modal_other_count(state: DState) -> u64 {
+    let count = 0u64
+    let si = 0u64
+    while si < state.ui.statuses.len() {
+        let src = state.ui.statuses[si].source.clone()
+        let known = src == "hackernews" || src == "devto" || src == "github" || src == "dailydev" || src == "reddit" || src == "rss" || src == "x"
+        if !known && !src.is_empty() { count += 1u64 }
+        si += 1u64
+    }
+    return count
+}
+
+pub fn dui_sources_modal_rows(state: DState) -> u64 {
+    let feeds = state.cfg.rss_feeds.len()
+    let rss_rows = if feeds == 0u64 { 1u64 } else { feeds }
+    let base = 18u64 + rss_rows
+    let other = dui_sources_modal_other_count(state)
+    if other > 0u64 { return base + 1u64 + other }
+    return base
+}
+
+fn dui_sources_body(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
+    dui_modal_list_keys(mut v)
+    let intro_st = v.style(ui.Style {
+        font: ui.Font { line_height: 17.0, ..ui.Font.sized(11.5, ui.FACE_REGULAR) }
+        color: .Some(p.muted)
+    })
+    let scroll_st = v.style(dui_modal_scroll_style(p))
+    let sec_st = v.style(ui.Style {
+        font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD)
+        color: .Some(p.accent)
+    })
+    let small_note = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+        color: .Some(p.subtle)
+    })
+    let field_st = v.style(ui.Style {
+        bg: .Some(p.field_bg)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 0.0)
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        color: .Some(p.text)
+    })
+    let builtins = dui_builtin_sources()
+    let presets = suggested_feeds()
+    let enabled_count = 0u64
+    let bi = 0u64
+    while bi < builtins.len() {
+        if dui_source_enabled(state.cfg.clone(), builtins[bi]) { enabled_count += 1u64 }
+        bi += 1u64
+    }
+    let feed_count = state.cfg.rss_feeds.len()
+    let other_statuses = Vec.new<SourceStatus>()
+    let si = 0u64
+    while si < state.ui.statuses.len() {
+        let src = state.ui.statuses[si].source.clone()
+        let known = src == "hackernews" || src == "devto" || src == "github" || src == "dailydev" || src == "reddit" || src == "rss" || src == "x"
+        if !known && !src.is_empty() {
+            other_statuses.push(SourceStatus {
+                source: src,
+                ok: state.ui.statuses[si].ok,
+                message: state.ui.statuses[si].message.clone(),
+            })
+        }
+        si += 1u64
+    }
+    let errs = error_status_count(state.ui)
+    let added_presets = 0u64
+    for i in 0..presets.len() {
+        if feed_url_present(state.cfg.rss_feeds.clone(), presets[i].url.clone()) { added_presets += 1u64 }
+    }
+    let total_rows = dui_sources_modal_rows(state)
+    let visible = dui_sources_modal_visible_rows()
+    let max_off = if total_rows > visible { total_rows - visible } else { 0u64 }
+    let start = if state.modal_offset > max_off { max_off } else { state.modal_offset }
+    let end = if start + visible > total_rows { total_rows } else { start + visible }
+    let rss_rows = if feed_count == 0u64 { 1u64 } else { feed_count }
+    let other_header_row = 18u64 + rss_rows
+    let clip_st = v.style(ui.Style { clip_children: true })
+    v.col("sources_body", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
+        v.text("sources_intro", "j/k or arrows select, Enter toggles/adds, Tab reaches fields. X is opt-in and paid: enable it, set X_BEARER_TOKEN, and add [x] accounts, queries or list_ids in config.toml. Changes save and refresh immediately.", intro_st)
+        v.col("sources_modal_scroll", ui.Box { w: .Fill, h: .Fixed { pt: 260.0 }, gap: 4.0, style: clip_st }, |mut v| {
+            for r in start..end {
+                if r == 0u64 {
+                    v.text("builtin_lbl", "BUILT-IN SOURCES", sec_st)
+                    continue
+                }
+                if r <= 7u64 {
+                    let i = r - 1u64
+                    let sid = builtins[i]
+                    let enabled = dui_source_enabled(state.cfg.clone(), sid.clone())
+                    let sub = dui_source_modal_sub(state, sid.clone(), enabled)
+                    let trailing = if enabled { "On".clone() } else { "Off".clone() }
+                    let focused = state.modal_sel == i
+                    dui_modal_row(mut v, p, "src_toggle_${i}", dui_source_name(sid.clone()), sub, trailing, enabled, true, focused, DMsg.ToggleSource { source_id: sid.clone() })
+                    continue
+                }
+                if r == 8u64 {
+                    v.row("suggested_head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                        v.text("lbl", "SUGGESTED TECH SOURCES", sec_st)
+                        v.spacer("sp", ui.Sizing.Fill, .Fixed { pt: 0.0 })
+                        dui_pill(mut v, p, "count", "${added_presets}/${presets.len()}", p.muted, p.text.with_alpha(0.08))
+                    })
+                    continue
+                }
+                if r <= 16u64 {
+                    let pi = r - 9u64
+                    let preset = presets[pi]
+                    let added = feed_url_present(state.cfg.rss_feeds.clone(), preset.url.clone())
+                    let focused = state.modal_sel == builtins.len() + pi
+                    dui_preset_row(mut v, p, "preset_${preset.id.clone()}", preset, added, focused)
+                    continue
+                }
+                if r == 17u64 {
+                    v.row("rss_list_head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                        v.text("lbl", "CUSTOM RSS / ATOM FEEDS", sec_st)
+                        v.spacer("sp", ui.Sizing.Fill, .Fixed { pt: 0.0 })
+                        dui_pill(mut v, p, "count", "${feed_count}", p.muted, p.text.with_alpha(0.08))
+                    })
+                    continue
+                }
+                if r < 18u64 + rss_rows {
+                    if feed_count == 0u64 {
+                        v.text("rss_none", "No custom feeds yet. Add one below.", small_note)
+                    } else {
+                        let fi = r - 18u64
+                        let feed = state.cfg.rss_feeds[fi]
+                        let err = dui_feed_error(state.ui.statuses, feed.name.clone())
+                        dui_rss_feed_row(mut v, p, "rss_feed_${fi}", feed.name, feed.url, err)
+                    }
+                    continue
+                }
+                if other_statuses.len() > 0u64 {
+                    if r == other_header_row {
+                        v.text("other_lbl", "OTHER REFRESH STATUS", sec_st)
+                    } else {
+                        let oi = r - other_header_row - 1u64
+                        if oi < other_statuses.len() {
+                            let st = other_statuses[oi]
+                            dui_status_modal_row(mut v, p, "other_status_${oi}", st.source, st.ok, st.message)
+                        }
+                    }
+                }
+            }
+        })
+        v.on_input(|move e| dui_modal_wheel_reply(e))
+        v.text("add_feed_lbl", "ADD FEED", sec_st)
+        v.row("add_feed_fields", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            let name_spec = ui.FieldSpec {
+                w: .Fixed { pt: 132.0 }
+                h: .Fixed { pt: 34.0 }
+                style: field_st
+                font: .Some(ui.Font.sized(12.5, ui.FACE_REGULAR))
+            }
+            v.field("add_feed_name", "Name (optional)", state.add_feed_name, name_spec, |move text| DMsg.AddFeedName { text: text })
+            let url_spec = ui.FieldSpec {
+                w: .Fill
+                h: .Fixed { pt: 34.0 }
+                style: field_st
+                font: .Some(ui.Font.sized(12.5, ui.FACE_REGULAR))
+            }
+            v.field("add_feed_url", "https://example.com/feed.xml", state.add_feed_url, url_spec, |move text| DMsg.AddFeedUrl { text: text })
+        })
+        v.row("add_feed_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            dui_btn(mut v, p, "add_feed_btn", "Add feed", .Primary, DMsg.AddFeed)
+            if !state.source_notice.is_empty() {
+                let tone_col = if state.source_notice_ok { p.ok } else { p.danger }
+                let notice_st = v.style(ui.Style {
+                    font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+                    color: .Some(tone_col)
+                })
+                v.text_box("feed_notice", state.source_notice, .Fill, .Hug, notice_st)
+            } else {
+                v.text_box("feed_hint", "Feed changes save to config and refresh automatically.", .Fill, .Hug, small_note)
+            }
+        })
+        v.row("sources_foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            let summary = "${enabled_count} of ${builtins.len()} sources on · ${feed_count} custom feeds"
+            let foot_txt = if errs > 0u64 { "${summary} · ${errs} errors".clone() } else { summary.clone() }
+            v.text_box("summary", foot_txt, .Fill, .Hug, small_note)
+            if state.cfg.x.enabled {
+                dui_btn(mut v, p, "x_compliance", "Check X deletions", .Secondary, DMsg.XCompliance)
+            }
+            dui_btn(mut v, p, "tokens_open", "API tokens", .Secondary, DMsg.OpenTokens)
+            dui_btn(mut v, p, "sources_done", "Done", .Primary, DMsg.CloseModal)
+        })
+    })
+}
+
+fn dui_token_desc(key: str) -> str {
+    if key == "X_BEARER_TOKEN" { return "Required for the opt-in X source. Official X API is paid pay-per-use; create an app-only Bearer token in the X Developer Console.".clone() }
+    if key == "GITHUB_TOKEN" { return "Optional: raises GitHub API limits and repository browsing. Falls back to `gh auth token`.".clone() }
+    if key == "DAILY_DEV_TOKEN" { return "Required for the daily.dev feed.".clone() }
+    if key == "REDDIT_CLIENT_ID" { return "Reddit OAuth client id (pair with the client secret).".clone() }
+    if key == "REDDIT_CLIENT_SECRET" { return "Reddit OAuth client secret.".clone() }
+    return "".clone()
+}
+
+fn dui_tokens_body(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
+    let intro_st = v.style(ui.Style {
+        font: ui.Font { line_height: 17.0, ..ui.Font.sized(11.5, ui.FACE_REGULAR) }
+        color: .Some(p.muted)
+    })
+    let small_note = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+        color: .Some(p.subtle)
+    })
+    let title_st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+        color: .Some(p.bright)
+    })
+    let mono_st = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_MONO)
+        color: .Some(p.accent_soft)
+    })
+    let desc_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+        color: .Some(p.muted)
+    })
+    let row_st = v.style(ui.Style {
+        bg: .Some(p.bg.with_alpha(0.55))
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 8.0)
+    })
+    let keys = ["X_BEARER_TOKEN", "GITHUB_TOKEN", "DAILY_DEV_TOKEN", "REDDIT_CLIENT_ID", "REDDIT_CLIENT_SECRET"]
+    let field_st = v.style(ui.Style {
+        bg: .Some(p.field_bg)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 8.0
+        pad: ui.Insets.xy(10.0, 0.0)
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        color: .Some(p.field_bg)
+    })
+    v.col("tokens_body", ui.Box { w: .Fill, h: .Hug, gap: 9.0 }, |mut v| {
+        v.text("tokens_intro", "Manage API credentials here. Values are never shown after saving; they live in the private 0600 secrets file, never in config.toml. Environment variables override saved values and take precedence.", intro_st)
+        if !state.token_edit_key.is_empty() {
+            let key = state.token_edit_key.clone()
+            let field_spec = ui.FieldSpec {
+                w: .Fill
+                h: .Fixed { pt: 36.0 }
+                style: field_st
+                font: .Some(ui.Font.sized(12.5, ui.FACE_MONO))
+            }
+            v.col("token_edit_panel", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: row_st }, |mut v| {
+                v.text("edit_title", "Set ${key}", title_st)
+                v.text("edit_desc", dui_token_desc(key.clone()), desc_st)
+                v.field("token_value", "Paste token value (masked)", state.token_input, field_spec, |move text| DMsg.TokenInput { text })
+                v.row("edit_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                    dui_btn(mut v, p, "token_save", "Save token", .Primary, DMsg.TokenSave)
+                    dui_btn(mut v, p, "token_cancel", "Cancel", .Secondary, DMsg.TokenCancel)
+                    v.text_box("edit_hint", "Value is hidden while typing; use Backspace to clear it.", .Fill, .Hug, small_note)
+                })
+            })
+        } else {
+            v.col("token_rows", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }, |mut v| {
+                for i in 0..keys.len() {
+                    let key = keys[i]
+                    let env_set = i < state.token_env.len() && state.token_env[i]
+                    let file_set = i < state.token_file.len() && state.token_file[i]
+                    v.col("token_row_${i}", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: row_st }, |mut v| {
+                        v.row("token_head", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                            v.col("token_labels", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
+                                v.text("label", secret_key_label(key.clone()), title_st)
+                                v.text("key", key, mono_st)
+                            })
+                            if env_set && file_set {
+                                dui_pill(mut v, p, "status", "env + saved", p.accent_soft, p.accent.with_alpha(0.22))
+                            } else if env_set {
+                                dui_pill(mut v, p, "status", "env", p.accent_soft, p.accent.with_alpha(0.22))
+                            } else if file_set {
+                                dui_pill(mut v, p, "status", "saved", p.ok, p.ok.with_alpha(0.16))
+                            } else {
+                                dui_pill(mut v, p, "status", "not set", p.muted, p.text.with_alpha(0.08))
+                            }
+                            if file_set {
+                                dui_btn(mut v, p, "token_clear", "Clear", .Ghost, DMsg.TokenClear { name: key.clone() })
+                            }
+                            let action = if env_set || file_set { "Change" } else { "Set" }
+                            dui_btn(mut v, p, "token_set", action, .Secondary, DMsg.TokenEditStart { name: key.clone() })
+                        })
+                        v.text("desc", dui_token_desc(key.clone()), desc_st)
+                    })
+                }
+            })
+        }
+        if !state.token_notice.is_empty() {
+            let tone = if state.token_notice_ok { p.ok } else { p.danger }
+            let notice_st = v.style(ui.Style {
+                font: ui.Font.sized(11.5, ui.FACE_MEDIUM)
+                color: .Some(tone)
+            })
+            v.text_box("token_notice", state.token_notice, .Fill, .Hug, notice_st)
+        } else if state.token_edit_key.is_empty() {
+            v.text_box("token_hint", "Set X_BEARER_TOKEN here for X, then enable X under Sources. Saved tokens update the running app; press Refresh to fetch with them.", .Fill, .Hug, small_note)
+        }
+        v.row("tokens_foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            let path_txt = if state.secrets_path.is_empty() { "Credentials file not configured".clone() } else { "Secrets file: ${dui_clip(state.secrets_path, 42)}".clone() }
+            v.text_box("tokens_path", path_txt, .Fill, .Hug, small_note)
+            dui_btn(mut v, p, "tokens_done", "Done", .Primary, DMsg.CloseModal)
+        })
+    })
+}
+
+fn dui_delete_body(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
+    let title_st = v.style(ui.Style {
+        font: ui.Font { line_height: 21.0, ..ui.Font.sized(14.5, ui.FACE_SEMIBOLD) }
+        color: .Some(p.bright)
+    })
+    let meta_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+        color: .Some(p.muted)
+    })
+    let note_st = v.style(ui.Style {
+        font: ui.Font { line_height: 18.0, ..ui.Font.sized(12.0, ui.FACE_REGULAR) }
+        color: .Some(p.text)
+    })
+    let warn_box = v.style(ui.Style {
+        bg: .Some(p.warn.with_alpha(0.10))
+        border_w: 1.0
+        border: .Some(p.warn.with_alpha(0.32))
+        radius: 8.0
+        pad: ui.Insets.all(11.0)
+    })
+    let cid_opt = if state.confirm_id is .Some(_) { state.confirm_id } else { state.ui.confirm_id }
+    v.col("delete_body", ui.Box { w: .Fill, h: .Hug, gap: 11.0 }, |mut v| {
+        let ix = dui_find_index(state.ui, cid_opt)
+        if ix is .Some(i) {
+            let saved = state.ui.items[i].item.saved
+            v.text("del_title", state.ui.items[i].item.title, title_st)
+            v.text("del_meta", "${dui_item_source_label(state.ui.items[i])} · ${age_text(state.ui.items[i].item.published_at, state.ui.now)} ago", meta_st)
+            v.col("del_warn", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: warn_box }, |mut v| {
+                if saved && source_is_x(state.ui.items[i].item.source.clone()) {
+                    v.text("w", "X content is removed permanently: the saved note is deleted (not moved to .trash) and the story is hidden from the feed.", note_st)
+                } else if saved {
+                    v.text("w", "The saved Obsidian note will be moved to .trash. The story is removed from the feed permanently.", note_st)
+                } else {
+                    v.text("w", "This story will be hidden permanently and won't come back on refresh.", note_st)
+                }
+            })
+            v.row("del_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                v.spacer("sp", ui.Sizing.Fill, .Fixed { pt: 0.0 })
+                dui_btn(mut v, p, "del_cancel", "Cancel", .Secondary, DMsg.DeleteCancel)
+                dui_btn(mut v, p, "del_confirm", "Delete", .Danger, DMsg.DeleteConfirm)
+            })
+        } else {
+            v.text("del_gone", "This story is no longer in your feed.", title_st)
+            v.row("del_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                v.spacer("sp", ui.Sizing.Fill, .Fixed { pt: 0.0 })
+                dui_btn(mut v, p, "del_close", "Close", .Secondary, DMsg.DeleteCancel)
+            })
+        }
+    })
+}
+
+fn dui_egg_body(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
+    let title_st = v.style(ui.Style {
+        font: ui.Font.sized(23.0, ui.FACE_SEMIBOLD)
+        color: .Some(p.bright)
+    })
+    let para_st = v.style(ui.Style {
+        font: ui.Font { line_height: 20.0, ..ui.Font.sized(13.0, ui.FACE_REGULAR) }
+        color: .Some(p.body)
+    })
+    let muted_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+        color: .Some(p.muted)
+    })
+    v.col("egg_body", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }, |mut v| {
+        v.row("egg_head", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }, |mut v| {
+            v.row("egg_mark", ui.Box { w: .Fixed { pt: 64.0 }, h: .Fixed { pt: 64.0 }, align: .Center, justify: .Center }, |mut v| {
+                let target = if state.drop_forward { 1.0 } else { 0.0 }
+                let drop_p = v.spring("drop_progress", target, motion.DRIFT)
+                v.canvas_static("drop", ui.Size { w: 64.0, h: 64.0 }, |mut c| { dui_paint_blood_drop_anim(mut c, 64.0, 64.0, drop_p) })
+            })
+            v.col("egg_titles", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
+                v.text("egg_title", if state.blood_mode { "Written in Blood" } else { "Normal theme restored" }, title_st)
+                v.text("egg_sub", if state.blood_mode { "You found the Blood easter egg." } else { "Blood mode is off — click the logo five times to bring it back." }, muted_st)
+            })
+        })
+        if state.blood_mode {
+            v.text("egg_p1", "This whole window is a Blood program: layout, GPU rendering, the HTTP and SQLite clients, image decoding, the AI workers and the news reader itself — one native language, no browser, no web view.", para_st)
+            v.text("egg_p2", "Crimson accent engaged for this session. Click the logo five times again (or press ⌥⇧B) to toggle it, or use the button below.", para_st)
+            v.row("egg_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                v.spacer("sp", ui.Sizing.Fill, .Fixed { pt: 0.0 })
+                dui_btn(mut v, p, "egg_normal", "Back to normal", .Secondary, DMsg.EggNormal)
+                dui_btn(mut v, p, "egg_keep", "Stay in Blood mode", .Primary, DMsg.EggKeep)
+            })
+        } else {
+            v.text("egg_p3", "Click the blood drop in the header five times — or press ⌥⇧B — whenever you want Blood mode back.", para_st)
+            v.row("egg_actions_off", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                v.spacer("sp", ui.Sizing.Fill, .Fixed { pt: 0.0 })
+                dui_btn(mut v, p, "egg_close", "Close", .Primary, DMsg.EggKeep)
+            })
+        }
+    })
+}
+
+fn dui_theme_desc(theme: str) -> str {
+    if theme == "tokyo-night" { return "Indigo night with neon blue and pink".clone() }
+    if theme == "catppuccin-mocha" { return "Soft pastel dark with lavender and rose".clone() }
+    if theme == "nord" { return "Arctic blue-grey with frost accents".clone() }
+    if theme == "gruvbox" { return "Warm retro earth tones and orange".clone() }
+    if theme == "dracula" { return "High-contrast charcoal with purple and green".clone() }
+    if theme == "one-dark" { return "Classic slate editor with cool blue".clone() }
+    if theme == "solarized-dark" { return "Low-glare teal dark with precise accents".clone() }
+    if theme == "blood" { return "Crimson easter egg palette — written in Blood".clone() }
+    return "Cool midnight blues — the original look".clone()
+}
+
+fn dui_theme_row(mut v: ui.View<DMsg>, p: DuiPalette, key: str, theme_id: str, name: str, desc: str, active: bool, focused: bool, move msg: DMsg) {
+    let tp = dui_palette(theme_id.clone(), false)
+    let bg = if active { p.accent.with_alpha(0.20) } else { ui.Color.clear() }
+    let row_st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(p.text.with_alpha(0.07))
+        pressed_bg: .Some(p.text.with_alpha(0.12))
+        border_w: (if focused { 1.0 } else { 0.0 })
+        border: .Some(if focused { p.accent.with_alpha(0.75) } else { ui.Color.clear() })
+        radius: 7.0
+        pad: ui.Insets.xy(10.0, 6.0)
+    })
+    let name_st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+        color: .Some(if active { p.accent_soft } else { p.text })
+    })
+    let desc_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+        color: .Some(p.muted)
+    })
+    let sw_wrap = v.style(ui.Style {
+        bg: .Some(p.bg.with_alpha(0.55))
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 7.0
+        pad: ui.Insets.xy(5.0, 5.0)
+    })
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: row_st }, |mut v| {
+        v.on_click(move msg)
+        v.row("swatches", ui.Box { w: .Fixed { pt: 74.0 }, h: .Hug, gap: 4.0, align: .Center, justify: .Center, style: sw_wrap }, |mut v| {
+            dui_swatch(mut v, "sw_bg", tp.bg, 12.0)
+            dui_swatch(mut v, "sw_sf", tp.surface, 12.0)
+            dui_swatch(mut v, "sw_ac", tp.accent, 12.0)
+            dui_swatch(mut v, "sw_tx", tp.text, 12.0)
+        })
+        v.col("texts", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
+            v.text("name", name, name_st)
+            v.text("desc", desc, desc_st)
+        })
+        if active {
+            dui_pill(mut v, p, "active", "Active", p.accent_soft, p.accent.with_alpha(0.25))
+        }
+    })
+}
+
+fn dui_themes_body(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
+    dui_modal_list_keys(mut v)
+    let note_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+        color: .Some(p.muted)
+    })
+    let small_note = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+        color: .Some(p.subtle)
+    })
+    let active_id = if state.blood_mode { "blood".clone() } else if theme_allowed(state.theme.clone()) { state.theme.clone() } else { "default".clone() }
+    let ids = dui_theme_ids()
+    let total_rows = ids.len()
+    let visible = dui_themes_visible_rows()
+    let max_off = if total_rows > visible { total_rows - visible } else { 0u64 }
+    let start = if state.modal_offset > max_off { max_off } else { state.modal_offset }
+    let end = if start + visible > total_rows { total_rows } else { start + visible }
+    let clip_st = v.style(ui.Style { clip_children: true })
+    v.col("themes_body", ui.Box { w: .Fill, h: .Hug, gap: 9.0 }, |mut v| {
+        v.text("themes_intro", "Pick a theme with j/k or arrows and Enter. Changes preview live and save to config.toml.", note_st)
+        if state.blood_mode {
+            v.text("themes_egg", "Blood mode is active — choosing any theme switches out of the easter egg.", small_note)
+        }
+        v.col("themes_scroll", ui.Box { w: .Fill, h: .Fixed { pt: 390.0 }, gap: 2.0, style: clip_st }, |mut v| {
+            for i in start..end {
+                let id = ids[i]
+                dui_theme_row(mut v, p, "theme_${i}", id.clone(), theme_display_name(id.clone()), dui_theme_desc(id.clone()), id == active_id, state.modal_sel == i, DMsg.ThemeSet { theme: id.clone() })
+            }
+        })
+        v.on_input(|move e| dui_modal_wheel_reply(e))
+        v.row("themes_foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            let cur = "Current: ${theme_display_name(active_id.clone())} · saved to config.toml".clone()
+            v.text_box("themes_hint", cur, .Fill, .Hug, small_note)
+            dui_btn(mut v, p, "themes_done", "Done", .Primary, DMsg.CloseModal)
+        })
+    })
+}
+
+fn dui_modals(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
+    dui_wide_modal(mut v, "egg_dialog", state.modal == DeskModal.Egg, "◆ Blood easter egg", 560.0, state.window_w, p, DMsg.EggKeep, |mut dv| {
+        dui_egg_body(state, mut dv, p)
+    })
+    ui.kit.dialog(mut v, "accounts_dialog", state.modal == DeskModal.Accounts, "AI accounts", .Dark, DMsg.CloseModal, |mut dv| {
+        dui_accounts_body(state, mut dv, p)
+    })
+    dui_wide_modal(mut v, "tokens_dialog", state.modal == DeskModal.Tokens, "API tokens", 620.0, state.window_w, p, DMsg.CloseModal, |mut dv| {
+        dui_tokens_body(state, mut dv, p)
+    })
+    dui_wide_modal(mut v, "help_dialog", state.modal == DeskModal.Help, "Help & keyboard shortcuts", 680.0, state.window_w, p, DMsg.CloseModal, |mut dv| {
+        dui_help_body(mut dv, p)
+    })
+    dui_wide_modal(mut v, "themes_dialog", state.modal == DeskModal.Themes, "Appearance & themes", 560.0, state.window_w, p, DMsg.CloseModal, |mut dv| {
+        dui_themes_body(state, mut dv, p)
+    })
+    ui.kit.dialog(mut v, "sources_dialog", state.modal == DeskModal.Sources, "Sources & feeds", .Dark, DMsg.CloseModal, |mut dv| {
+        dui_sources_body(state, mut dv, p)
+    })
+    ui.kit.dialog(mut v, "delete_dialog", state.modal == DeskModal.DeleteConfirm, "Delete this story?", .Dark, DMsg.DeleteCancel, |mut dv| {
+        dui_delete_body(state, mut dv, p)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Shortcuts
+// ---------------------------------------------------------------------------
+
+fn dui_modal_list_keys(mut v: ui.View<DMsg>) {
+    let plain = ui.Mods {}
+    let shift = ui.Mods { shift: true }
+    v.key(ui.KeyIn.Char { ch: 'j' }, plain, DMsg.ModalMove { delta: 1i64 })
+    v.key(ui.KeyIn.Down, plain, DMsg.ModalMove { delta: 1i64 })
+    v.key(ui.KeyIn.Char { ch: 'k' }, plain, DMsg.ModalMove { delta: -1i64 })
+    v.key(ui.KeyIn.Up, plain, DMsg.ModalMove { delta: -1i64 })
+    v.key(ui.KeyIn.PageDown, plain, DMsg.ModalPage { dir: 1i64 })
+    v.key(ui.KeyIn.PageUp, plain, DMsg.ModalPage { dir: -1i64 })
+    v.key(ui.KeyIn.Home, plain, DMsg.ModalJump { to: 0i64 })
+    v.key(ui.KeyIn.End, plain, DMsg.ModalJump { to: 1i64 })
+    v.key(ui.KeyIn.Char { ch: 'g' }, plain, DMsg.ModalJump { to: 0i64 })
+    v.key(ui.KeyIn.Char { ch: 'G' }, plain, DMsg.ModalJump { to: 1i64 })
+    v.key(ui.KeyIn.Char { ch: 'G' }, shift, DMsg.ModalJump { to: 1i64 })
+    v.key(ui.KeyIn.Char { ch: 'g' }, shift, DMsg.ModalJump { to: 1i64 })
+    v.key(ui.KeyIn.Enter, plain, DMsg.ModalActivate)
+}
+
+fn dui_shortcuts(state: DState, mut v: ui.View<DMsg>) {
+    if state.modal == DeskModal.None {
+        let plain = ui.Mods {}
+        let shift = ui.Mods { shift: true }
+        let cmd = ui.Mods { cmd: true }
+        // Pane focus: 1 sidebar, 2 feed, 3 reader; h/l or Left/Right move between panes.
+        v.key(ui.KeyIn.Char { ch: '1' }, plain, DMsg.FocusPane { pane: DeskPane.Sidebar })
+        v.key(ui.KeyIn.Char { ch: '1' }, cmd, DMsg.FocusPane { pane: DeskPane.Sidebar })
+        v.key(ui.KeyIn.Char { ch: '2' }, plain, DMsg.FocusPane { pane: DeskPane.Feed })
+        v.key(ui.KeyIn.Char { ch: '2' }, cmd, DMsg.FocusPane { pane: DeskPane.Feed })
+        v.key(ui.KeyIn.Char { ch: '3' }, plain, DMsg.FocusPane { pane: DeskPane.Reader })
+        v.key(ui.KeyIn.Char { ch: '3' }, cmd, DMsg.FocusPane { pane: DeskPane.Reader })
+        v.key(ui.KeyIn.Char { ch: 'h' }, plain, DMsg.PaneCycle { delta: -1i64 })
+        v.key(ui.KeyIn.Left, plain, DMsg.PaneCycle { delta: -1i64 })
+        v.key(ui.KeyIn.Char { ch: 'l' }, plain, DMsg.PaneCycle { delta: 1i64 })
+        v.key(ui.KeyIn.Right, plain, DMsg.PaneCycle { delta: 1i64 })
+
+        // Pane-local navigation: selection in sidebar/feed/repo, scrolling in reader/brief/file.
+        v.key(ui.KeyIn.Char { ch: 'j' }, plain, DMsg.PaneMove { delta: 1i64 })
+        v.key(ui.KeyIn.Down, plain, DMsg.PaneMove { delta: 1i64 })
+        v.key(ui.KeyIn.Char { ch: 'k' }, plain, DMsg.PaneMove { delta: -1i64 })
+        v.key(ui.KeyIn.Up, plain, DMsg.PaneMove { delta: -1i64 })
+        v.key(ui.KeyIn.PageDown, plain, DMsg.PanePage { dir: 1i64 })
+        v.key(ui.KeyIn.PageUp, plain, DMsg.PanePage { dir: -1i64 })
+        v.key(ui.KeyIn.Home, plain, DMsg.PaneJump { to: 0i64 })
+        v.key(ui.KeyIn.End, plain, DMsg.PaneJump { to: 1i64 })
+        v.key(ui.KeyIn.Char { ch: 'g' }, plain, DMsg.PaneJump { to: 0i64 })
+        v.key(ui.KeyIn.Char { ch: 'G' }, plain, DMsg.PaneJump { to: 1i64 })
+        v.key(ui.KeyIn.Char { ch: 'G' }, shift, DMsg.PaneJump { to: 1i64 })
+        v.key(ui.KeyIn.Char { ch: 'g' }, shift, DMsg.PaneJump { to: 1i64 })
+        v.key(ui.KeyIn.Enter, plain, DMsg.PaneActivate)
+
+        let reading = (state.ui.mode == Mode.Feed || state.ui.mode == Mode.Reader) && state.pane != DeskPane.Sidebar
+        if reading {
+            v.key(ui.KeyIn.Char { ch: 'a' }, plain, DMsg.Summarize { regenerate: false })
+            v.key(ui.KeyIn.Char { ch: 'A' }, plain, DMsg.Summarize { regenerate: true })
+            v.key(ui.KeyIn.Char { ch: 'A' }, shift, DMsg.Summarize { regenerate: true })
+            v.key(ui.KeyIn.Char { ch: 'a' }, shift, DMsg.Summarize { regenerate: true })
+            v.key(ui.KeyIn.Char { ch: 'S' }, plain, DMsg.SaveNote)
+            v.key(ui.KeyIn.Char { ch: 'S' }, shift, DMsg.SaveNote)
+            v.key(ui.KeyIn.Char { ch: 's' }, shift, DMsg.SaveNote)
+            v.key(ui.KeyIn.Char { ch: 's' }, plain, DMsg.ToggleStar)
+            v.key(ui.KeyIn.Char { ch: 'o' }, plain, DMsg.OpenUrl)
+            v.key(ui.KeyIn.Char { ch: 'd' }, plain, DMsg.DeleteAsk)
+            v.key(ui.KeyIn.Char { ch: 'e' }, plain, DMsg.OpenRepo)
+        }
+        v.key(ui.KeyIn.Char { ch: 'B' }, plain, DMsg.Brief)
+        v.key(ui.KeyIn.Char { ch: 'B' }, shift, DMsg.Brief)
+        v.key(ui.KeyIn.Char { ch: 'b' }, shift, DMsg.Brief)
+        v.key(ui.KeyIn.Char { ch: 'r' }, plain, DMsg.Refresh)
+        v.key(ui.KeyIn.Char { ch: 'r' }, cmd, DMsg.Refresh)
+        v.key(ui.KeyIn.Char { ch: 'c' }, plain, DMsg.OpenAccounts)
+        v.key(ui.KeyIn.Char { ch: 'm' }, plain, DMsg.OpenSources)
+        v.key(ui.KeyIn.Char { ch: 't' }, plain, DMsg.OpenThemes)
+        v.key(ui.KeyIn.Char { ch: '?' }, plain, DMsg.OpenHelp)
+        v.key(ui.KeyIn.Char { ch: '?' }, shift, DMsg.OpenHelp)
+        v.key(ui.KeyIn.Char { ch: 'f' }, cmd, DMsg.FocusSearch)
+        v.key(ui.KeyIn.Char { ch: '/' }, plain, DMsg.FocusSearch)
+        v.key(ui.KeyIn.Char { ch: '/' }, shift, DMsg.FocusSearch)
+        v.key(ui.KeyIn.Char { ch: 'b' }, ui.Mods { opt: true, shift: true }, DMsg.EggTrigger)
+        v.key(ui.KeyIn.Char { ch: 'q' }, cmd, DMsg.Quit)
+        if state.ui.mode != Mode.Feed {
+            v.key(ui.KeyIn.Escape, plain, DMsg.BackFeed)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Root
+// ---------------------------------------------------------------------------
+
+pub fn desktop_draw(state: DState, mut v: ui.View<DMsg>) {
+    let p = dui_palette(state.theme.clone(), state.blood_mode)
+    let root_st = v.style(ui.Style { bg: .Some(p.bg), clip_children: true })
+    v.stack("root", ui.Box { w: .Fill, h: .Fill, style: root_st }, |mut v| {
+        v.col("app", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }, |mut v| {
+            dui_header(state, mut v, p)
+            v.row("body", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }, |mut v| {
+                dui_sidebar(state, mut v, p)
+                dui_vdiv(mut v, p)
+                dui_feed(state, mut v, p)
+                dui_vdiv(mut v, p)
+                dui_reader_pane(state, mut v, p)
+            })
+            dui_status_bar(state, mut v, p)
+        })
+        dui_toast_layer(state, mut v, p)
+        dui_modals(state, mut v, p)
+    })
+    dui_shortcuts(state, mut v)
+}

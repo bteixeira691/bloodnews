@@ -1,0 +1,85 @@
+namespace bloodnews
+
+/// A one-click suggested RSS/Atom feed shown in the Sources manager.
+pub struct FeedPreset {
+    pub id: str = ""
+    pub name: str = ""
+    pub url: str = ""
+    pub note: str = ""
+}
+
+/// Curated, publicly reachable tech/AI feeds in display order.
+pub fn suggested_feeds() -> Vec<FeedPreset> {
+    return [
+        FeedPreset {
+            id: "simonwillison".clone()
+            name: "Simon Willison".clone()
+            url: "https://simonwillison.net/atom/everything/".clone()
+            note: "Daily AI/LLM dev analysis".clone()
+        },
+        FeedPreset {
+            id: "huggingface-blog".clone()
+            name: "Hugging Face Blog".clone()
+            url: "https://huggingface.co/blog/feed.xml".clone()
+            note: "Open models and ML engineering".clone()
+        },
+        FeedPreset {
+            id: "techmeme".clone()
+            name: "Techmeme".clone()
+            url: "https://www.techmeme.com/feed.xml".clone()
+            note: "High-signal tech news river".clone()
+        },
+        FeedPreset {
+            id: "arstechnica".clone()
+            name: "Ars Technica".clone()
+            url: "https://feeds.arstechnica.com/arstechnica/index".clone()
+            note: "Deep tech, security and policy".clone()
+        },
+        FeedPreset {
+            id: "theverge".clone()
+            name: "The Verge".clone()
+            url: "https://www.theverge.com/rss/index.xml".clone()
+            note: "Consumer tech and AI products".clone()
+        },
+        FeedPreset {
+            id: "techcrunch".clone()
+            name: "TechCrunch".clone()
+            url: "https://techcrunch.com/feed/".clone()
+            note: "Startups, funding and AI industry".clone()
+        },
+        FeedPreset {
+            id: "tldr-ai".clone()
+            name: "TLDR AI".clone()
+            url: "https://tldr.tech/api/rss/ai".clone()
+            note: "Weekday AI digest".clone()
+        },
+        FeedPreset {
+            id: "latentspace".clone()
+            name: "Latent Space".clone()
+            url: "https://www.latent.space/feed".clone()
+            note: "AI engineering, agents and evals".clone()
+        },
+    ].to_vec()
+}
+
+/// Look up one suggested feed by its stable id.
+pub fn find_suggested_feed(id: str) -> Option<FeedPreset> {
+    let feeds = suggested_feeds()
+    let i = 0u64
+    while i < feeds.len() {
+        if feeds[i].id == id { return .Some(feeds[i].clone()) }
+        i += 1u64
+    }
+    return .None
+}
+
+/// True when the configured feeds already contain this URL (trimmed, case-insensitive).
+pub fn feed_url_present(feeds: Vec<RssFeed>, url: str) -> bool {
+    let needle = std.text.lower(url.trim())
+    let i = 0u64
+    while i < feeds.len() {
+        if std.text.lower(feeds[i].url.trim()) == needle { return true }
+        i += 1u64
+    }
+    return false
+}

@@ -1,0 +1,555 @@
+namespace bloodnews
+
+priv fn dui_t_item(id: u64, title: str, source: str, read: bool, starred: bool, saved: bool) -> ItemView {
+    let it = Item {
+        id,
+        source: source.clone(),
+        external_id: "acme/widget".clone(),
+        url: "https://example.com/item-${id}".clone(),
+        canonical_url: "https://example.com/item-${id}".clone(),
+        title: title.clone(),
+        summary: "A detailed summary for ${title} with enough words to wrap across two lines.".clone(),
+        topics: ["ai".clone(), "coding".clone()].to_vec(),
+        author: "author".clone(),
+        published_at: 1700000000,
+        fetched_at: 1700000000,
+        engagement: 12,
+        content_text: "## Intro\n\nBody paragraph with **bold** text and a link.\n\n- first point\n- second point".clone(),
+        ai_summary: "TL;DR: a compact summary.\n\nKey points:\n- one\n- two".clone(),
+        ai_provider: "opencode".clone(),
+        ai_at: 1700000100,
+        starred,
+        saved,
+        read,
+    }
+    return ItemView { item: it, score: 10.0, source_label: source_label_for(it) }
+}
+
+priv fn dui_t_state() -> DState {
+    let items = Vec.new<ItemView>()
+    items.push(dui_t_item(1, "Finance MCP servers compared", "hackernews", false, false, false))
+    items.push(dui_t_item(2, "Rust async runtime notes", "devto", true, true, true))
+    let st = DState {}
+    st.ui.items = items
+    st.ui.providers = provider_infos([true, false, true, false])
+    st.ui.provider_ix = 2u64
+    st.ui.opencode_models = Vec.new<str>()
+    st.ui.opencode_models.push("opencode-go/beam-contributor".clone())
+    st.ui.opencode_models.push("opencode-go/deepseek-v4.1-flash".clone())
+    let acc = OcAccount { id: "cred_25003c946001UCfcqAqLOvqttb".clone(), label: "Default".clone(), integration: "opencode".clone(), integration_name: "OpenCode".clone() }
+    st.ui.opencode_accounts.push(acc)
+    st.ui.config_path = "/tmp/config.toml".clone()
+    st.ui.now = 1700000300
+    st.ui.statuses.push(SourceStatus { source: "hackernews".clone(), ok: true, message: "60 items".clone() })
+    st.ui.statuses.push(SourceStatus { source: "github".clone(), ok: false, message: "missing token".clone() })
+    st.ui.selected_id = .Some(1u64)
+    st.ui.selected_ix = 0u64
+    st.ui.query = "finance".clone()
+    rebuild_visible(mut st.ui)
+    st.ui.status = "Refreshing…".clone()
+    st.ui.status_tone = Tone.Info
+    return st
+}
+
+fn draw_once(st: DState) -> u64 {
+    let sh = ui.Window.headless(.Dark)
+    let w = ui.Scene.open<DMsg>(2048u64, 1320.0, 860.0)
+    let _ = w.step_with(st, mut sh, ui.OutlineText {}, desktop_draw)
+    return sh.core.presented
+}
+
+test "desktop_ui_draws_feed_and_reader_without_errors" {
+    let st = dui_t_state()
+    assert draw_once(st) > 0u64
+
+    // Reader mode with AI summary, content and actions.
+    let r = dui_t_state()
+    r.ui.mode = Mode.Reader
+    r.ui.reader_item = .Some(1u64)
+    r.ui.reader_loading = false
+    assert draw_once(r) > 0u64
+
+    // Reader error + loading states.
+    let e = dui_t_state()
+    e.ui.mode = Mode.Reader
+    e.ui.reader_item = .Some(1u64)
+    e.ui.reader_error = "network failed".clone()
+    assert draw_once(e) > 0u64
+
+    // Brief mode.
+    let b = dui_t_state()
+    b.ui.mode = Mode.Brief
+    b.ui.brief_text = "## Top things to know\n1. A **brief** here.\n\n## Themes\n- one".clone()
+    b.ui.brief_day = "2026-12-27".clone()
+    b.ui.brief_provider = "opencode".clone()
+    assert draw_once(b) > 0u64
+
+    // Repo tree and file views.
+    let rp = dui_t_state()
+    rp.ui.mode = Mode.RepoBrowse
+    rp.ui.repo = RepoState {
+        repo: "acme/widget".clone(),
+        branch: "main".clone(),
+        description: "A widget".clone(),
+        language: "Rust".clone(),
+        stars: 42,
+        tree: [RepoEntry { path: "README.md".clone(), kind: "blob".clone(), size: 120 }, RepoEntry { path: "src/main.rs".clone(), kind: "blob".clone(), size: 500 }].to_vec(),
+        listing: [RepoEntry { path: "README.md".clone(), kind: "blob".clone(), size: 120 }].to_vec(),
+    }
+    assert draw_once(rp) > 0u64
+    let rf = dui_t_state()
+    rf.ui.mode = Mode.RepoFile
+    rf.ui.repo = RepoState {
+        repo: "acme/widget".clone(),
+        branch: "main".clone(),
+        file_path: "src/main.rs".clone(),
+        file_lines: ["fn main() {".clone(), "    println!(\"hi\");".clone(), "}".clone()].to_vec(),
+    }
+    assert draw_once(rf) > 0u64
+}
+
+test "desktop_ui_draws_every_modal_and_blood_mode" {
+    let help = dui_t_state()
+    help.modal = DeskModal.Help
+    assert draw_once(help) > 0u64
+
+    let acc = dui_t_state()
+    acc.modal = DeskModal.Accounts
+    assert draw_once(acc) > 0u64
+
+    let src = dui_t_state()
+    src.modal = DeskModal.Sources
+    assert draw_once(src) > 0u64
+
+    let del = dui_t_state()
+    del.modal = DeskModal.DeleteConfirm
+    del.confirm_id = .Some(1u64)
+    assert draw_once(del) > 0u64
+
+    let egg = dui_t_state()
+    egg.blood_mode = true
+    egg.modal = DeskModal.Egg
+    assert draw_once(egg) > 0u64
+}
+
+test "desktop_ui_draws_source_topic_filters_and_sources_editor" {
+    let filtered = dui_t_state()
+    filtered.source_filter = "devto".clone()
+    filtered.topic_filter = "coding".clone()
+    filtered.cfg.rss_feeds.push(RssFeed { name: "lobsters".clone(), url: "https://lobste.rs/rss".clone() })
+    assert draw_once(filtered) > 0u64
+
+    let empty = dui_t_state()
+    empty.source_filter = "github".clone()
+    empty.topic_filter = "ai".clone()
+    empty.ui.query = "nothing-matches-this".clone()
+    rebuild_visible(mut empty.ui)
+    assert empty.ui.visible.len() == 0u64
+    assert draw_once(empty) > 0u64
+
+    let modal = dui_t_state()
+    modal.modal = DeskModal.Sources
+    modal.cfg.rss_feeds.push(RssFeed { name: "lobsters".clone(), url: "https://lobste.rs/rss".clone() })
+    modal.add_feed_name = "My feed".clone()
+    modal.add_feed_url = "https://example.com/feed.xml".clone()
+    modal.source_notice = "Added RSS feed: lobsters".clone()
+    modal.source_notice_ok = true
+    modal.ui.statuses.push(SourceStatus { source: "rss".clone(), ok: false, message: "rss:lobsters: 500".clone() })
+    modal.ui.statuses.push(SourceStatus { source: "database".clone(), ok: false, message: "Could not save refreshed items".clone() })
+    assert draw_once(modal) > 0u64
+
+    let err = dui_t_state()
+    err.modal = DeskModal.Sources
+    err.add_feed_name = "Bad".clone()
+    err.add_feed_url = "ftp://bad".clone()
+    err.source_notice = "RSS feed URL must start with http:// or https://".clone()
+    err.source_notice_ok = false
+    assert draw_once(err) > 0u64
+}
+
+
+test "desktop_ui_draws_sources_modal_with_suggested_presets" {
+    let presets = suggested_feeds()
+    assert presets.len() == 8u64
+    assert find_suggested_feed("techmeme".clone()) is .Some(_)
+
+    let modal = dui_t_state()
+    modal.modal = DeskModal.Sources
+    modal.cfg.rss_feeds.push(RssFeed { name: "Techmeme".clone(), url: "https://www.techmeme.com/feed.xml".clone() })
+    assert draw_once(modal) > 0u64
+
+    let all_added = dui_t_state()
+    all_added.modal = DeskModal.Sources
+    for p in presets {
+        all_added.cfg.rss_feeds.push(RssFeed { name: p.name.clone(), url: p.url.clone() })
+    }
+    assert draw_once(all_added) > 0u64
+
+    let notice = dui_t_state()
+    notice.modal = DeskModal.Sources
+    notice.source_notice = "Added Simon Willison — refreshing…".clone()
+    notice.source_notice_ok = true
+    assert draw_once(notice) > 0u64
+}
+
+test "desktop_ui_draws_every_theme_and_theme_picker" {
+    let ids = ["default", "tokyo-night", "catppuccin-mocha", "nord", "gruvbox", "dracula", "one-dark", "solarized-dark", "blood"]
+    for id in ids {
+        let st = dui_t_state()
+        st.theme = id.clone()
+        st.cfg.theme = id.clone()
+        assert draw_once(st) > 0u64
+    }
+
+    let picker = dui_t_state()
+    picker.theme = "tokyo-night".clone()
+    picker.modal = DeskModal.Themes
+    assert draw_once(picker) > 0u64
+
+    let egg_picker = dui_t_state()
+    egg_picker.blood_mode = true
+    egg_picker.theme = "gruvbox".clone()
+    egg_picker.modal = DeskModal.Themes
+    assert draw_once(egg_picker) > 0u64
+
+    let base = dui_palette("default".clone(), false)
+    let blood = dui_palette("blood".clone(), false)
+    let egg_override = dui_palette("tokyo-night".clone(), true)
+    assert blood.bg == egg_override.bg
+    assert blood.accent == egg_override.accent
+    assert base.accent != blood.accent
+
+    let tokyo = dui_palette("tokyo-night".clone(), false)
+    assert tokyo.bg == ui.Color.from_rgb(0x1a1b26u32, 1.0)
+    assert tokyo.accent == ui.Color.from_rgb(0x7aa2f7u32, 1.0)
+    assert tokyo.accent != base.accent
+    assert dui_palette("catppuccin-mocha".clone(), false).accent == ui.Color.from_rgb(0x89b4fau32, 1.0)
+    assert dui_palette("nord".clone(), false).accent == ui.Color.from_rgb(0x88c0d0u32, 1.0)
+    assert dui_palette("gruvbox".clone(), false).accent == ui.Color.from_rgb(0xfe8019u32, 1.0)
+    assert dui_palette("dracula".clone(), false).accent == ui.Color.from_rgb(0xbd93f9u32, 1.0)
+    assert dui_palette("one-dark".clone(), false).accent == ui.Color.from_rgb(0x61afefu32, 1.0)
+    assert dui_palette("solarized-dark".clone(), false).bg == ui.Color.from_rgb(0x002b36u32, 1.0)
+    assert dui_palette("unknown".clone(), false).bg == base.bg
+}
+
+test "desktop_ui_draws_x_sources_and_compliance_button" {
+    let st = dui_t_state()
+    st.cfg.x.enabled = true
+    st.cfg.x.accounts.push("simonw".clone())
+    st.cfg.x.accounts.push("karpathy".clone())
+    st.cfg.x.list_ids.push("456".clone())
+    st.ui.items.push(dui_t_item(3, "X post about AI agents", "x:simonw", false, false, false))
+    st.ui.statuses.push(SourceStatus { source: "x".clone(), ok: true, message: "x: 1 items".clone() })
+    rebuild_visible(mut st.ui)
+    assert draw_once(st) > 0u64
+
+    let modal = dui_t_state()
+    modal.cfg.x.enabled = true
+    modal.modal = DeskModal.Sources
+    assert draw_once(modal) > 0u64
+
+    let filtered = dui_t_state()
+    filtered.cfg.x.enabled = true
+    filtered.source_filter = "x:simonw".clone()
+    filtered.ui.items.push(dui_t_item(3, "X post about AI agents", "x:simonw", false, false, false))
+    rebuild_visible(mut filtered.ui)
+    assert draw_once(filtered) > 0u64
+
+    let reader = dui_t_state()
+    reader.ui.mode = Mode.Reader
+    reader.ui.items.push(dui_t_item(3, "X post about AI agents", "x:simonw", false, false, false))
+    reader.ui.reader_item = .Some(3u64)
+    reader.ui.reader_loading = false
+    assert draw_once(reader) > 0u64
+
+    assert dui_source_name("x".clone()) == "X (Twitter)"
+    assert dui_source_name("x:simonw".clone()) == "@simonw"
+    assert dui_source_name("x:list:456".clone()) == "X list 456"
+    assert source_label_for(Item { source: "x:list:456".clone() }) == "x list 456"
+}
+
+test "desktop_ui_draws_api_tokens_modal_states" {
+    let idle = dui_t_state()
+    idle.modal = DeskModal.Tokens
+    idle.secrets_path = "/tmp/bloodnews/secrets/credentials.toml".clone()
+    idle.token_env = [false, false, false, false, false].to_vec()
+    idle.token_file = [true, false, false, false, false].to_vec()
+    assert draw_once(idle) > 0u64
+
+    let env_both = dui_t_state()
+    env_both.modal = DeskModal.Tokens
+    env_both.token_env = [true, true, false, false, false].to_vec()
+    env_both.token_file = [true, false, false, false, false].to_vec()
+    assert draw_once(env_both) > 0u64
+
+    let editing = dui_t_state()
+    editing.modal = DeskModal.Tokens
+    editing.token_edit_key = "X_BEARER_TOKEN".clone()
+    editing.token_input = "paste-value".clone()
+    assert draw_once(editing) > 0u64
+
+    let notice = dui_t_state()
+    notice.modal = DeskModal.Tokens
+    notice.token_notice = "Saved X_BEARER_TOKEN — press Refresh to use it".clone()
+    notice.token_notice_ok = true
+    assert draw_once(notice) > 0u64
+
+    let error = dui_t_state()
+    error.modal = DeskModal.Tokens
+    error.token_notice = "Could not save GITHUB_TOKEN: contains unsupported characters".clone()
+    error.token_notice_ok = false
+    assert draw_once(error) > 0u64
+}
+
+test "desktop_ui_draws_keyboard_focus_offsets_and_windows" {
+    // Sidebar cursor + scrolled source list.
+    let side = dui_t_state()
+    side.pane = DeskPane.Sidebar
+    side.sidebar_sel = 7u64
+    side.sidebar_offset = 3u64
+    for i in 0..16u64 {
+        side.cfg.rss_feeds.push(RssFeed { name: "feed-${i}".clone(), url: "https://example.com/${i}.xml".clone() })
+    }
+    assert draw_once(side) > 0u64
+
+    // Feed focus with offset beyond available rows (draw clamps).
+    let feed = dui_t_state()
+    feed.pane = DeskPane.Feed
+    feed.feed_offset = 4u64
+    for i in 3..12u64 {
+        feed.ui.items.push(dui_t_item(i, "Extra story ${i}", "devto", false, false, false))
+    }
+    feed.ui.query = "".clone()
+    rebuild_visible(mut feed.ui)
+    feed.feed_offset = 5u64
+    assert dui_feed_window_start(feed) == 5u64
+    assert draw_once(feed) > 0u64
+
+    // Reader focus, scrolled past the header, and Brief scrolled.
+    let reader = dui_t_state()
+    reader.pane = DeskPane.Reader
+    reader.ui.mode = Mode.Reader
+    reader.ui.reader_item = .Some(1u64)
+    let long_body = "## Intro\n\n".clone()
+    for i in 0..30u64 {
+        long_body = "${long_body}Paragraph ${i} with **bold** text and a link.\n\n- bullet ${i}\n"
+    }
+    reader.ui.items[0].item.content_text = long_body.clone()
+    reader.ui.reader_offset = 6u64
+    assert draw_once(reader) > 0u64
+
+    let brief = dui_t_state()
+    brief.pane = DeskPane.Reader
+    brief.ui.mode = Mode.Brief
+    brief.ui.brief_text = long_body.clone()
+    brief.ui.brief_day = "2026-12-27".clone()
+    brief.ui.brief_provider = "opencode".clone()
+    brief.ui.brief_offset = 5u64
+    assert draw_once(brief) > 0u64
+
+    // Repo browser and file view offsets.
+    let listing = Vec.with_capacity<RepoEntry>(20u64)
+    for i in 0..20u64 {
+        listing.push(RepoEntry { path: "src/file_${i}.rs".clone(), kind: "blob".clone(), size: 10 })
+    }
+    let repo = dui_t_state()
+    repo.pane = DeskPane.Reader
+    repo.ui.mode = Mode.RepoBrowse
+    repo.ui.repo = RepoState { repo: "acme/widget".clone(), branch: "main".clone(), listing, sel: 10u64, offset: 4u64 }
+    assert draw_once(repo) > 0u64
+
+    let file = dui_t_state()
+    file.pane = DeskPane.Reader
+    file.ui.mode = Mode.RepoFile
+    let lines = Vec.with_capacity<str>(30u64)
+    for i in 0..30u64 { lines.push("let line_${i} = ${i};".clone()) }
+    file.ui.repo = RepoState { repo: "acme/widget".clone(), branch: "main".clone(), file_path: "src/main.rs".clone(), file_lines: lines, file_offset: 4u64 }
+    assert draw_once(file) > 0u64
+
+    // Help and Sources modals still fit with added keyboard copy.
+    let help = dui_t_state()
+    help.modal = DeskModal.Help
+    assert draw_once(help) > 0u64
+}
+
+test "desktop_ui_feed_rows_fill_window_height" {
+    let short_rows = dui_feed_visible_rows(600.0)
+    let tall_rows = dui_feed_visible_rows(1200.0)
+    assert tall_rows > short_rows && short_rows >= 1u64
+    let h = dui_feed_row_height(1200.0)
+    let total = tall_rows.to_f32() * h + (tall_rows - 1u64).to_f32() * FEED_ROW_GAP
+    let avail = dui_feed_available_height(1200.0)
+    assert (total - avail).abs() < 0.01
+}
+
+test "desktop_ui_blood_drop_mark_emits_shape" {
+    let c = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 30.0, 30.0), 0u64)
+    dui_paint_blood_drop(mut c, 30.0, 30.0)
+    assert c.tri_len() > 20u64 && c.tri_len() <= ui.canvas.CTX_TRIS
+    assert c.dropped() == 0u64
+}
+
+test "desktop_ui_sidebar_rows_fill_window_height" {
+    let short_rows = dui_sidebar_visible_rows(600.0)
+    let tall_rows = dui_sidebar_visible_rows(1200.0)
+    assert tall_rows > short_rows && short_rows >= 1u64
+    assert dui_sidebar_available_height(1200.0) > dui_sidebar_available_height(860.0)
+}
+
+test "desktop_ui_modal_width_clamps_to_window" {
+    assert dui_modal_panel_width(680.0, 1320.0) == 680.0
+    assert dui_modal_panel_width(680.0, 700.0) == 636.0
+    assert dui_modal_panel_width(200.0, 700.0) == 200.0
+}
+
+test "desktop_ui_loading_rail_and_pulse_emit_strokes" {
+    let rail = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 120.0, 4.0), 0u64)
+    dui_paint_loading_rail(mut rail, 120.0, 4.0, ui.Color.from_rgb(0xffffffu32, 0.2), ui.Color.from_rgb(0x4f8cffu32, 1.0))
+    assert rail.len() == 2u64
+    let pulse = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 10.0, 10.0), 0u64)
+    dui_paint_pulse(mut pulse, 10.0, 10.0, ui.Color.from_rgb(0x4f8cffu32, 1.0))
+    assert pulse.len() == 1u64
+}
+
+test "desktop_ui_draws_blood_drop_cycle_states" {
+    let rest = dui_t_state()
+    rest.drop_forward = false
+    assert draw_once(rest) > 0u64
+    let forward = dui_t_state()
+    forward.drop_forward = true
+    assert draw_once(forward) > 0u64
+}
+
+test "desktop_ui_blood_drop_animation_emits_fall_and_splash" {
+    let falling = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 48.0, 48.0), 0u64)
+    dui_paint_blood_drop_anim(mut falling, 48.0, 48.0, 0.25)
+    assert falling.tri_len() > 0u64 && falling.len() == 0u64 && falling.dropped() == 0u64
+
+    let burst = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 48.0, 48.0), 0u64)
+    dui_paint_blood_drop_anim(mut burst, 48.0, 48.0, 0.7)
+    assert burst.tri_len() > falling.tri_len()
+    assert burst.len() > 0u64 && burst.len() <= ui.canvas.CTX_STROKES
+    assert burst.dropped() == 0u64
+
+    let settled = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 48.0, 48.0), 0u64)
+    dui_paint_blood_drop_anim(mut settled, 48.0, 48.0, 1.0)
+    assert settled.tri_len() > 0u64 && settled.len() > falling.len()
+    assert settled.dropped() == 0u64
+}
+
+test "desktop_ui_blood_drop_anim_clamps_progress_endpoints_and_out_of_range" {
+    let start = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 48.0, 48.0), 0u64)
+    dui_paint_blood_drop_anim(mut start, 48.0, 48.0, 0.0)
+    assert start.tri_len() > 0u64 && start.len() == 0u64 && start.dropped() == 0u64
+
+    let below = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 48.0, 48.0), 0u64)
+    dui_paint_blood_drop_anim(mut below, 48.0, 48.0, -0.75)
+    assert below.tri_len() == start.tri_len() && below.len() == start.len()
+
+    let nan = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 48.0, 48.0), 0u64)
+    dui_paint_blood_drop_anim(mut nan, 48.0, 48.0, std.f32.NAN)
+    assert nan.tri_len() == start.tri_len() && nan.len() == start.len()
+
+    let end = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 48.0, 48.0), 0u64)
+    dui_paint_blood_drop_anim(mut end, 48.0, 48.0, 1.0)
+    let above = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 48.0, 48.0), 0u64)
+    dui_paint_blood_drop_anim(mut above, 48.0, 48.0, 2.5)
+    assert above.tri_len() == end.tri_len() && above.len() == end.len()
+    assert above.dropped() == 0u64 && end.len() > 0u64
+
+    let tiny = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, 8.0, 8.0), 0u64)
+    dui_paint_blood_drop_anim(mut tiny, 8.0, 8.0, 0.5)
+    assert tiny.tri_len() == 0u64 && tiny.len() == 0u64
+}
+
+test "desktop_ui_blood_drop_anim_scales_deterministically_and_stays_inside_canvas" {
+    let samples: [f32; 6] = [0.0, 0.25, 0.46, 0.7, 0.88, 1.0]
+    let sides: [f32; 2] = [48.0, 64.0]
+    for s in 0..2u64 {
+        let side = sides[s]
+        for i in 0..6u64 {
+            let p = samples[i]
+            let full = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, side, side), 0u64)
+            dui_paint_blood_drop_anim(mut full, side, side, p)
+            assert full.tri_len() > 0u64 && full.tri_len() <= ui.canvas.CTX_TRIS
+            assert full.len() <= ui.canvas.CTX_STROKES && full.dropped() == 0u64
+
+            let again = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, side, side), 0u64)
+            dui_paint_blood_drop_anim(mut again, side, side, p)
+            assert again.tri_len() == full.tri_len() && again.len() == full.len()
+
+            let enclosed = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, side, side), 0u64)
+            enclosed.set_clip(ui.Rect.new(0.0, 0.0, side, side))
+            dui_paint_blood_drop_anim(mut enclosed, side, side, p)
+            assert enclosed.tri_len() == full.tri_len() && enclosed.len() == full.len()
+
+            let band = side * 0.02
+            let bands: [ui.Rect; 4] = [
+                ui.Rect.new(0.0, 0.0, side, band),
+                ui.Rect.new(0.0, side - band, side, band),
+                ui.Rect.new(0.0, 0.0, band, side),
+                ui.Rect.new(side - band, 0.0, band, side),
+            ]
+            for b in 0..4u64 {
+                let edge = ui.canvas.Ctx.new(ui.Rect.new(0.0, 0.0, side, side), 0u64)
+                edge.set_clip(bands[b])
+                dui_paint_blood_drop_anim(mut edge, side, side, p)
+                assert edge.tri_len() == 0u64 && edge.len() == 0u64
+            }
+        }
+    }
+}
+
+test "desktop_ui_blood_drop_shape_uses_most_of_canvas" {
+    assert dui_drop_anim_shape_height(48.0) >= 28.0
+    assert dui_drop_anim_shape_height(64.0) >= 38.0
+    assert dui_drop_anim_shape_height(48.0) < 48.0
+}
+
+test "desktop_ui_draws_toast_loading_skeleton_and_new_badge" {
+    let loading = dui_t_state()
+    loading.ui.items.clear()
+    loading.ui.visible.clear()
+    loading.ui.query = "".clone()
+    loading.ui.refresh_running = true
+    assert draw_once(loading) > 0u64
+
+    let toast = dui_t_state()
+    toast.toast_title = "New story".clone()
+    toast.toast_detail = "A fresh arrival from Dev.to".clone()
+    toast.toast_tone = Tone.Info
+    toast.toast_seq = 3u64
+    toast.new_ids.push(1u64)
+    toast.new_until = 1700000400
+    assert draw_once(toast) > 0u64
+}
+
+test "desktop_ui_story_excerpt_prefers_article_text" {
+    let from_body = dui_t_item(70, "Story title", "hackernews", false, false, false)
+    from_body.item.content_text = "Story title\n\nFirst paragraph of the article body.".clone()
+    from_body.item.summary = "Short feed summary".clone()
+    let body_excerpt = dui_story_excerpt(from_body.item)
+    assert body_excerpt.starts_with("First paragraph of the article body.")
+
+    let from_summary = dui_t_item(71, "Summary only", "devto", false, false, false)
+    from_summary.item.content_text = "".clone()
+    from_summary.item.summary = "Only the feed summary is available.".clone()
+    assert dui_story_excerpt(from_summary.item) == "Only the feed summary is available."
+}
+
+test "desktop_ui_draws_scrolled_sources_and_themes_modals" {
+    let src = dui_t_state()
+    src.modal = DeskModal.Sources
+    src.modal_sel = 10u64
+    src.modal_offset = 8u64
+    src.cfg.x.enabled = true
+    src.cfg.rss_feeds.push(RssFeed { name: "lobsters".clone(), url: "https://lobste.rs/rss".clone() })
+    src.ui.statuses.push(SourceStatus { source: "database".clone(), ok: false, message: "Could not save refreshed items".clone() })
+    assert draw_once(src) > 0u64
+
+    let themes = dui_t_state()
+    themes.modal = DeskModal.Themes
+    themes.modal_sel = 8u64
+    themes.modal_offset = 2u64
+    assert draw_once(themes) > 0u64
+}

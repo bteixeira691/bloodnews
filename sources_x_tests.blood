@@ -1,0 +1,412 @@
+namespace bloodnews
+
+priv fn x_str_list(xs: [str]) -> Vec<str> {
+    let out = Vec.with_capacity<str>(xs.len())
+    for x in xs { out.push(x.clone()) }
+    return out
+}
+
+priv fn x_search_cfg(queries: Vec<str>) -> XConfig {
+    return XConfig { enabled: true, queries: queries.clone() }
+}
+
+test "sources_x_search_parses_note_tweet_metrics_and_cursor" {
+    let body = "{\"data\":[{\"id\":\"111\",\"text\":\"Short truncated...\",\"created_at\":\"2026-12-27T12:00:00Z\",\"author_id\":\"42\",\"note_tweet\":{\"text\":\"Full long post text about AI agents and local models.\"},\"public_metrics\":{\"like_count\":120,\"retweet_count\":18,\"reply_count\":4,\"quote_count\":2}}],\"includes\":{\"users\":[{\"id\":\"42\",\"username\":\"simonw\",\"name\":\"Simon Willison\"}]},\"meta\":{\"newest_id\":\"111\",\"oldest_id\":\"111\",\"result_count\":1}}"
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.on_get("/2/tweets/search/recent", 200, body)
+        let cfg = x_search_cfg(x_str_list(["(AI OR LLM) lang:en -is:retweet"]))
+        let out = run_x(true, cfg, "bearer-token-value".clone(), Vec.new<CursorEntry>(), 1700000300i64)
+        assert out.ok
+        assert out.status == "x: 1 items"
+        assert out.items.len() == 1u64
+        let it = out.items[0]
+        assert it.source == "x"
+        assert it.external_id == "111"
+        assert it.url == "https://x.com/simonw/status/111"
+        assert it.author == "@simonw"
+        assert it.content_text == "Full long post text about AI agents and local models."
+        assert it.title == "Full long post text about AI agents and local models."
+        assert it.summary == "Full long post text about AI agents and local models."
+        assert it.engagement == 144i64
+        assert it.published_at > 0i64
+        assert it.tags.contains("x")
+        assert out.cursors.len() == 1u64
+        assert out.cursors[0].key == "x:query:0"
+        assert out.cursors[0].value == "111"
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0].url.contains("api.x.com/2/tweets/search/recent?")
+        assert reqs[0].url.contains("max_results=25")
+        assert reqs[0].url.contains("sort_order=recency")
+        assert !reqs[0].url.contains("since_id=")
+        assert !reqs[0].url.contains("bearer-token-value")
+    }
+}
+
+test "sources_x_uses_since_id_and_leaves_cursor_when_empty" {
+    let with_item = "{\"data\":[{\"id\":\"111\",\"text\":\"Post\",\"created_at\":\"2026-12-27T12:00:00Z\",\"author_id\":\"42\"}],\"includes\":{\"users\":[{\"id\":\"42\",\"username\":\"simonw\"}]},\"meta\":{\"newest_id\":\"111\",\"result_count\":1}}"
+    let empty = "{\"meta\":{\"result_count\":0}}"
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.on_get("/2/tweets/search/recent", 200, with_item)
+        let cfg = x_search_cfg(x_str_list(["agents"]))
+        let first = run_x(true, cfg.clone(), "tok".clone(), Vec.new<CursorEntry>(), 1700000300i64)
+        assert first.ok && first.cursors.len() == 1u64
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.clear_requests()
+        http.ClientStubCtrl.on_get("/2/tweets/search/recent", 200, empty)
+        let second = run_x(true, cfg, "tok".clone(), first.cursors, 1700000300i64)
+        assert second.ok
+        assert second.status == "x: 0 items"
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0].url.contains("since_id=111")
+        // Empty result must not advance or create a cursor.
+        assert second.cursors.len() == 0u64
+    }
+}
+
+test "sources_x_account_timeline_caches_uid_and_excludes_replies" {
+    let user_body = "{\"data\":{\"id\":\"123\",\"username\":\"karpathy\",\"name\":\"Andrej\"}}"
+    let timeline_body = "{\"data\":[{\"id\":\"222\",\"text\":\"New AI benchmark\",\"created_at\":\"2026-12-27T12:00:00Z\",\"author_id\":\"123\",\"public_metrics\":{\"like_count\":10,\"retweet_count\":2,\"reply_count\":1,\"quote_count\":0}}],\"meta\":{\"newest_id\":\"222\",\"result_count\":1}}"
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.on_get("/2/users/by/username/karpathy", 200, user_body)
+        http.ClientStubCtrl.on_get("/2/users/123/tweets", 200, timeline_body)
+        let cfg = XConfig { enabled: true, accounts: x_str_list(["karpathy"]) }
+        let out = run_x(true, cfg.clone(), "tok".clone(), Vec.new<CursorEntry>(), 1700000300i64)
+        assert out.ok
+        assert out.items.len() == 1u64
+        let it = out.items[0]
+        assert it.source == "x:karpathy"
+        assert it.external_id == "222"
+        assert it.url == "https://x.com/karpathy/status/222"
+        assert it.author == "@karpathy"
+        assert it.tags.contains("x") && it.tags.contains("x-karpathy")
+        assert source_label_for(normalize_item(it, 1700000300i64) ?? Item {}) == "@karpathy"
+        assert out.cursors.len() == 2u64
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 2u64
+        assert reqs[1].url.contains("/2/users/123/tweets?")
+        assert reqs[1].url.contains("exclude=retweets,replies")
+        assert reqs[1].url.contains("max_results=25")
+        let timeline_cursor = out.cursors[1]
+        assert timeline_cursor.key == "x:account:karpathy"
+        assert timeline_cursor.value == "222"
+
+        // Second refresh uses the cached numeric ID (no lookup) and since_id.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.clear_requests()
+        http.ClientStubCtrl.on_get("/2/users/123/tweets", 200, timeline_body)
+        let out2 = run_x(true, cfg, "tok".clone(), out.cursors, 1700000300i64)
+        assert out2.ok
+        let reqs2 = http.ClientStubCtrl.requests()
+        assert reqs2.len() == 1u64
+        assert reqs2[0].url.contains("/2/users/123/tweets?")
+        assert reqs2[0].url.contains("since_id=222")
+        assert !reqs2[0].url.contains("/users/by/username/")
+    }
+}
+
+test "sources_x_include_flags_and_list_search" {
+    let timeline_body = "{\"data\":[],\"meta\":{\"result_count\":0}}"
+    let list_body = "{\"data\":[{\"id\":\"333\",\"text\":\"Listed post about Rust\",\"created_at\":\"2026-12-27T12:00:00Z\",\"author_id\":\"42\"}],\"includes\":{\"users\":[{\"id\":\"42\",\"username\":\"rustlang\"}]},\"meta\":{\"newest_id\":\"333\",\"result_count\":1}}"
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.on_get("/2/users/123/tweets", 200, timeline_body)
+        let cursors = Vec.new<CursorEntry>()
+        cursors.push(CursorEntry { key: "x:uid:karpathy".clone(), value: "123".clone() })
+        let account_cfg = XConfig { enabled: true, accounts: x_str_list(["karpathy"]), include_replies: true, include_retweets: true, max_results: 40u64 }
+        let out = run_x(true, account_cfg, "tok".clone(), cursors, 1700000300i64)
+        assert out.ok
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0].url.contains("max_results=40")
+        assert !reqs[0].url.contains("exclude=")
+
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.clear_requests()
+        http.ClientStubCtrl.on_get("/2/tweets/search/recent", 200, list_body)
+        let list_cfg = XConfig { enabled: true, list_ids: x_str_list(["456"]), max_posts_per_refresh: 50u64 }
+        let lout = run_x(true, list_cfg, "tok".clone(), Vec.new<CursorEntry>(), 1700000300i64)
+        assert lout.ok
+        assert lout.items.len() == 1u64
+        let lit = lout.items[0]
+        assert lit.source == "x:list:456"
+        assert lit.url == "https://x.com/rustlang/status/333"
+        assert lit.tags.contains("x") && lit.tags.contains("x-list-456")
+        assert lout.cursors.len() == 1u64
+        assert lout.cursors[0].key == "x:list:456"
+        assert lout.cursors[0].value == "333"
+        let lreqs = http.ClientStubCtrl.requests()
+        assert lreqs.len() == 1u64
+        assert lreqs[0].url.contains("list")
+        assert lreqs[0].url.contains("456")
+        assert lreqs[0].url.contains("is%3Aretweet") || lreqs[0].url.contains("is:retweet")
+    }
+}
+
+test "sources_x_skips_disabled_missing_token_and_missing_targets" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Fixed } {
+        let disabled = run_x(false, x_search_cfg(x_str_list(["ai"])), "tok".clone(), Vec.new<CursorEntry>(), 1700000300i64)
+        assert disabled.ok
+        assert disabled.status == "x disabled"
+        let no_token = run_x(true, x_search_cfg(x_str_list(["ai"])), "", Vec.new<CursorEntry>(), 1700000300i64)
+        assert no_token.ok
+        assert no_token.status == X_SKIP_NO_TOKEN
+        let no_targets = run_x(true, XConfig { enabled: true }, "tok".clone(), Vec.new<CursorEntry>(), 1700000300i64)
+        assert no_targets.ok
+        assert no_targets.status == X_SKIP_NO_TARGETS
+        assert http.ClientStubCtrl.request_count() == 0u64
+    }
+}
+
+test "sources_x_auth_credit_cap_rate_denied_and_invalid_errors" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Fixed } {
+        let cfg = x_search_cfg(x_str_list(["first query", "second query"]))
+        http.ClientStubCtrl.on_get("/2/tweets/search/recent", 401, "{\"detail\":\"Unauthorized\"}")
+        let out401 = run_x(true, cfg.clone(), "super-secret-bearer".clone(), Vec.new<CursorEntry>(), 1700000300i64)
+        assert !out401.ok
+        assert out401.status == "X auth failed: check X_BEARER_TOKEN"
+        assert !out401.status.contains("super-secret-bearer")
+        assert http.ClientStubCtrl.request_count() == 1u64
+
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.clear_requests()
+        http.ClientStubCtrl.on_get("/2/tweets/search/recent", 402, "{\"detail\":\"credits depleted\"}")
+        let out402 = run_x(true, cfg.clone(), "tok".clone(), Vec.new<CursorEntry>(), 1700000300i64)
+        assert !out402.ok
+        assert out402.status == "X credits depleted; top up in the X Developer Console"
+        assert http.ClientStubCtrl.request_count() == 1u64
+
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.clear_requests()
+        http.ClientStubCtrl.on_get("/2/tweets/search/recent", 429, "{\"type\":\"https://api.x.com/2/problems/usage-capped\",\"detail\":\"Usage cap exceeded\"}")
+        let out429cap = run_x(true, cfg.clone(), "tok".clone(), Vec.new<CursorEntry>(), 1700000300i64)
+        assert !out429cap.ok
+        assert out429cap.status == "X monthly Post cap reached"
+        assert http.ClientStubCtrl.request_count() == 1u64
+
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.clear_requests()
+        http.ClientStubCtrl.on_get("/2/tweets/search/recent", 429, "{\"detail\":\"Too Many Requests\"}")
+        let out429 = run_x(true, cfg.clone(), "tok".clone(), Vec.new<CursorEntry>(), 1700000300i64)
+        assert !out429.ok
+        assert out429.status.contains("X rate limited")
+        assert http.ClientStubCtrl.request_count() == 1u64
+
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.clear_requests()
+        http.ClientStubCtrl.on_get("/2/tweets/search/recent", 403, "{\"detail\":\"Client is not permitted to perform this action\"}")
+        let out403 = run_x(true, cfg.clone(), "tok".clone(), Vec.new<CursorEntry>(), 1700000300i64)
+        assert !out403.ok
+        assert out403.status.contains("X access denied")
+        assert out403.status.contains("not permitted")
+        assert http.ClientStubCtrl.request_count() == 1u64
+
+        // 400 is not access-wide: both queries are attempted.
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.clear_requests()
+        http.ClientStubCtrl.on_get("/2/tweets/search/recent", 400, "{\"detail\":\"Invalid query\"}")
+        let out400 = run_x(true, cfg.clone(), "tok".clone(), Vec.new<CursorEntry>(), 1700000300i64)
+        assert !out400.ok
+        assert out400.status.contains("X invalid request")
+        assert http.ClientStubCtrl.request_count() == 2u64
+    }
+}
+
+test "sources_x_retries_once_on_5xx" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.on_get("/2/tweets/search/recent", 500, "{\"detail\":\"Server error\"}")
+        let out = run_x(true, x_search_cfg(x_str_list(["ai"])), "tok".clone(), Vec.new<CursorEntry>(), 1700000300i64)
+        assert !out.ok
+        assert out.status.contains("HTTP 500")
+        assert http.ClientStubCtrl.request_count() == 2u64
+    }
+}
+
+test "sources_x_budget_cap_and_partial_response_errors" {
+    let body = "{\"data\":[{\"id\":\"444\",\"text\":\"One post about AI\",\"created_at\":\"2026-12-27T12:00:00Z\",\"author_id\":\"42\"}],\"includes\":{\"users\":[{\"id\":\"42\",\"username\":\"someone\"}]},\"meta\":{\"newest_id\":\"444\",\"result_count\":1},\"errors\":[{\"detail\":\"partial problem\"}]}"
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.on_get("/2/tweets/search/recent", 200, body)
+        let cfg = XConfig { enabled: true, queries: x_str_list(["first", "second"]), max_posts_per_refresh: 1u64 }
+        let out = run_x(true, cfg, "tok".clone(), Vec.new<CursorEntry>(), 1700000300i64)
+        assert !out.ok
+        assert out.items.len() == 1u64
+        assert out.status.contains("partial problem")
+        assert out.status.contains("x: 1 items")
+        assert out.status.contains("budget cap")
+        assert http.ClientStubCtrl.request_count() == 1u64
+    }
+}
+
+test "sources_x_refresh_all_includes_x_items_and_cursors" {
+    let body = "{\"data\":[{\"id\":\"555\",\"text\":\"X post about AI\",\"created_at\":\"2026-12-27T12:00:00Z\",\"author_id\":\"42\"}],\"includes\":{\"users\":[{\"id\":\"42\",\"username\":\"simonw\"}]},\"meta\":{\"newest_id\":\"555\",\"result_count\":1}}"
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Process.Test, std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.Env.Test } {
+        http.ClientStubCtrl.on_get("/2/tweets/search/recent", 200, body)
+        let cfg = Config {
+            hackernews: false,
+            devto: false,
+            github: false,
+            dailydev: false,
+            reddit: false,
+            rss: false,
+            x: XConfig { enabled: true, queries: x_str_list(["AI"]) },
+        }
+        let out = refresh_all(cfg, ApiSecrets { x_bearer_token: "tok".clone() }, 1700000300i64, Vec.new<CursorEntry>(), Vec.new<str>())
+        assert out.items.len() == 1u64
+        assert out.items[0].source == "x"
+        assert out.items[0].url == "https://x.com/simonw/status/555"
+        let has_x = false
+        for st in out.statuses {
+            if st.source == "x" { has_x = st.ok && st.message == "x: 1 items" }
+        }
+        assert has_x
+        assert out.cursors.len() == 1u64
+        assert out.cursors[0].key == "x:query:0"
+        assert out.cursors[0].value == "555"
+    }
+}
+
+test "sources_x_canonical_twitter_aliases_collapse_to_x" {
+    assert canonical_url("https://www.twitter.com/simonw/status/1") == .Some("https://x.com/simonw/status/1")
+    assert canonical_url("https://mobile.twitter.com/simonw/status/1?s=20") == .Some("https://x.com/simonw/status/1?s=20")
+    assert canonical_url("https://twitter.com/simonw/status/1#frag") == .Some("https://x.com/simonw/status/1")
+}
+
+test "sources_x_compliance_starts_job_and_uploads_ids" {
+    let create_body = "{\"data\":{\"id\":\"77\",\"type\":\"tweets\",\"name\":\"bloodnews-compliance\",\"status\":\"created\",\"upload_url\":\"https://api.x.com/2/compliance/jobs/77/upload?token=up\",\"download_url\":\"https://api.x.com/2/compliance/jobs/77/download?token=dl\"}}"
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        http.ClientStubCtrl.on(http.Method.Post, http.StubMatch.Exact { path: "/2/compliance/jobs".clone() }, 200, create_body)
+        http.ClientStubCtrl.on(http.Method.Put, http.StubMatch.Exact { path: "/2/compliance/jobs/77/upload".clone() }, 200, "ok")
+        let ids = x_str_list(["111", "222"])
+        let out = run_x_compliance("tok".clone(), ids, Vec.new<CursorEntry>(), 1700000300i64)
+        assert out.ok
+        assert out.started
+        assert out.removed_ids.len() == 0u64
+        assert out.status.contains("started")
+        assert out.status.contains("2 posts")
+        assert out.cursors.len() == 2u64
+        let m = Map.new<str, str>()
+        for c in out.cursors { m.insert(c.key.clone(), c.value.clone()) }
+        assert m.lookup("x:compliance:job".clone()) == .Some("77".clone())
+        match m.lookup("x:compliance:download".clone()) {
+            .Some(v) => assert v.contains("/2/compliance/jobs/77/download"),
+            .None => assert false,
+        }
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 2u64
+        assert reqs[0].method == http.Method.Post
+        assert reqs[1].method == http.Method.Put
+        assert reqs[0].url == "https://api.x.com/2/compliance/jobs"
+        assert reqs[1].url.contains("/2/compliance/jobs/77/upload")
+        assert !out.status.contains("tok")
+        let persisted = load_cursors()?
+        assert persisted.len() == 2u64
+        let mm = Map.new<str, str>()
+        for c in persisted { mm.insert(c.key.clone(), c.value.clone()) }
+        assert mm.lookup("x:compliance:job".clone()) == .Some("77".clone())
+    }
+}
+
+test "sources_x_compliance_upload_failure_clears_persisted_job" {
+    let create_body = "{\"data\":{\"id\":\"77\",\"status\":\"created\",\"upload_url\":\"https://api.x.com/2/compliance/jobs/77/upload\",\"download_url\":\"https://api.x.com/2/compliance/jobs/77/download\"}}"
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        http.ClientStubCtrl.on(http.Method.Post, http.StubMatch.Exact { path: "/2/compliance/jobs".clone() }, 200, create_body)
+        http.ClientStubCtrl.on(http.Method.Put, http.StubMatch.Exact { path: "/2/compliance/jobs/77/upload".clone() }, 500, "nope")
+        let out = run_x_compliance("tok".clone(), x_str_list(["111"]), Vec.new<CursorEntry>(), 1700000300i64)
+        assert !out.ok
+        assert out.status.contains("upload failed")
+        let persisted = load_cursors()?
+        assert persisted.len() == 0u64
+    }
+}
+
+test "sources_x_compliance_polls_complete_and_returns_deleted_ids" {
+    let job_body = "{\"data\":{\"id\":\"77\",\"status\":\"complete\",\"download_url\":\"https://api.x.com/2/compliance/jobs/77/download?token=dl\"}}"
+    let ndjson = "{\"id\":\"111\",\"action\":\"delete\",\"reason\":\"deleted\"}\n{\"id\":\"222\",\"action\":\"scrub_geo\",\"reason\":\"geo_scrubbed\"}\nnot-json\n"
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        http.ClientStubCtrl.on_get("/2/compliance/jobs/77", 200, job_body)
+        http.ClientStubCtrl.on_get("/2/compliance/jobs/77/download", 200, ndjson)
+        let cursors = Vec.new<CursorEntry>()
+        cursors.push(CursorEntry { key: "x:compliance:job".clone(), value: "77".clone() })
+        cursors.push(CursorEntry { key: "x:compliance:download".clone(), value: "https://api.x.com/2/compliance/jobs/77/download?token=dl".clone() })
+        let out = run_x_compliance("tok".clone(), x_str_list(["111", "222"]), cursors, 1700000300i64)
+        assert out.ok
+        assert !out.started
+        assert out.removed_ids.len() == 1u64
+        assert out.removed_ids[0] == "111"
+        assert out.status == "X compliance: 1 deleted posts removed"
+        assert out.cursors.len() == 2u64
+        for c in out.cursors { assert c.value.is_empty() }
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 2u64
+        assert reqs[0].url.contains("/2/compliance/jobs/77")
+        assert reqs[1].url.contains("/2/compliance/jobs/77/download")
+    }
+}
+
+test "sources_x_compliance_reports_progress_and_rehydrate" {
+    let progress = "{\"data\":{\"id\":\"88\",\"status\":\"in_progress\"}}"
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        http.ClientStubCtrl.on_get("/2/compliance/jobs/88", 200, progress)
+        let cursors = Vec.new<CursorEntry>()
+        cursors.push(CursorEntry { key: "x:compliance:job".clone(), value: "88".clone() })
+        let out = run_x_compliance("tok".clone(), x_str_list(["111"]), cursors, 1700000300i64)
+        assert out.ok
+        assert out.status.contains("in progress")
+        assert out.cursors.len() == 0u64
+
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on_get("/2/compliance/jobs/88", 200, "{\"data\":{\"id\":\"88\",\"status\":\"complete\",\"download_url\":\"https://api.x.com/2/compliance/jobs/88/download\"}}")
+        http.ClientStubCtrl.on_get("/2/compliance/jobs/88/download", 200, "{\"id\":\"111\",\"action\":\"rehydrate\",\"reason\":\"tweet_edited\"}\n")
+        let out2 = run_x_compliance("tok".clone(), x_str_list(["111"]), cursors, 1700000300i64)
+        assert !out2.ok
+        assert out2.status.contains("1 edited")
+        assert out2.removed_ids.len() == 0u64
+        assert out2.cursors.len() == 2u64
+    }
+}
+
+test "sources_x_compliance_rejects_untrusted_upload_url" {
+    let create_body = "{\"data\":{\"id\":\"77\",\"status\":\"created\",\"upload_url\":\"https://evil.example/upload\",\"download_url\":\"https://evil.example/download\"}}"
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        http.ClientStubCtrl.on(http.Method.Post, http.StubMatch.Exact { path: "/2/compliance/jobs".clone() }, 200, create_body)
+        let out = run_x_compliance("tok".clone(), x_str_list(["111"]), Vec.new<CursorEntry>(), 1700000300i64)
+        assert !out.ok
+        assert out.status.contains("not trusted")
+        let reqs = http.ClientStubCtrl.requests()
+        for r in reqs {
+            assert r.method != http.Method.Put
+        }
+    }
+}
+
+test "sources_x_compliance_rejects_invalid_job_id" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        let cursors = Vec.new<CursorEntry>()
+        cursors.push(CursorEntry { key: "x:compliance:job".clone(), value: "77/../evil".clone() })
+        let out = run_x_compliance("tok".clone(), x_str_list(["111"]), cursors, 1700000300i64)
+        assert !out.ok
+        assert out.status.contains("invalid")
+        assert out.cursors.len() == 2u64
+        for c in out.cursors { assert c.value.is_empty() }
+        assert http.ClientStubCtrl.request_count() == 0u64
+    }
+}
+
+test "sources_x_compliance_skips_missing_token_and_empty_store" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        let no_token = run_x_compliance("", x_str_list(["111"]), Vec.new<CursorEntry>(), 1700000300i64)
+        assert !no_token.ok
+        assert no_token.status == X_SKIP_NO_TOKEN
+        let empty = run_x_compliance("tok".clone(), Vec.new<str>(), Vec.new<CursorEntry>(), 1700000300i64)
+        assert empty.ok
+        assert empty.status.contains("no stored X posts")
+        assert http.ClientStubCtrl.request_count() == 0u64
+    }
+}

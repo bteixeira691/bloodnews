@@ -1,0 +1,886 @@
+namespace bloodnews
+
+pub const MARKDOWN_MAX_INPUT_CHARS: u64 = 200_000u64
+const MAX_INLINE_DEPTH: u64 = 8u64
+const MAX_LINK_BRACKETS: u64 = 8u64
+
+// Markdown + embedded HTML -> readable plain text for the Reader.
+// Handles the constructs GitHub READMEs and Dev.to articles actually use:
+// headings, emphasis, inline/fenced code, links, images, reference links,
+// tables, lists/task lists, blockquotes/GitHub alerts, and raw HTML blocks
+// (p/div/br/img/a/b/code/picture/details...).
+
+fn is_alpha_byte(b: u8) -> bool {
+    return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+fn is_alnum_byte(b: u8) -> bool {
+    return is_alpha_byte(b) || (b >= '0' && b <= '9')
+}
+
+fn is_space_m(b: u8) -> bool {
+    return b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+fn is_punct_m(b: u8) -> bool {
+    return b >= 0x21 && b <= 0x2F || b >= 0x3A && b <= 0x40 || b >= 0x5B && b <= 0x60 || b >= 0x7B && b <= 0x7E
+}
+
+fn lower_range_m(s: str, from: u64, to: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(to - from)
+    let i = from
+    while i < to {
+        let b = s.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+    return out.to_str() ?? ""
+}
+
+fn run_len_m(s: str, at: u64, ch: u8) -> u64 {
+    let i = at
+    while i < s.len() && s.byte(i) == ch {
+        i += 1
+    }
+    return i - at
+}
+
+fn find_str_from(s: str, from: u64, needle: str) -> u64 {
+    if needle.is_empty() { return from }
+    let i = from
+    while i + needle.len() <= s.len() {
+        if std.text.matches_at(s, i, needle) { return i }
+        i += 1
+    }
+    return s.len()
+}
+
+fn find_byte_simple(s: str, from: u64, ch: u8) -> u64 {
+    let i = from
+    while i < s.len() {
+        if s.byte(i) == ch { return i }
+        i += 1
+    }
+    return s.len()
+}
+
+fn ascii_eq_ci(s: str, at: u64, needle: str) -> bool {
+    if at + needle.len() > s.len() { return false }
+    let i = 0u64
+    while i < needle.len() {
+        let a = s.byte(at + i)
+        let b = needle.byte(i)
+        let al = if a >= 'A' && a <= 'Z' { a + 32 } else { a }
+        let bl = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        if al != bl { return false }
+        i += 1
+    }
+    return true
+}
+
+fn find_tag_close_m(s: str, from: u64) -> u64 {
+    let i = from
+    let quote = 0u8
+    while i < s.len() {
+        let b = s.byte(i)
+        if quote != 0 {
+            if b == quote { quote = 0 }
+        } else if b == '"' || b == '\'' {
+            quote = b
+        } else if b == '>' {
+            return i
+        }
+        i += 1
+    }
+    return s.len()
+}
+
+fn is_block_html_tag(name: str) -> bool {
+    if name == "p" || name == "div" || name == "br" || name == "hr" || name == "center" { return true }
+    if name == "h1" || name == "h2" || name == "h3" || name == "h4" || name == "h5" || name == "h6" { return true }
+    if name == "section" || name == "article" || name == "details" || name == "summary" { return true }
+    if name == "pre" || name == "blockquote" || name == "ul" || name == "ol" || name == "li" { return true }
+    if name == "table" || name == "thead" || name == "tbody" || name == "tfoot" || name == "tr" || name == "td" || name == "th" { return true }
+    if name == "figure" || name == "figcaption" || name == "picture" || name == "source" { return true }
+    if name == "dl" || name == "dt" || name == "dd" || name == "body" || name == "html" || name == "head" { return true }
+    return false
+}
+
+/// Strip HTML comments and turn block-level HTML tags into line breaks, leaving
+/// inline tags for the inline pass.
+fn preprocess_blocks(md: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(md.len())
+    let n = md.len()
+    let i = 0u64
+    while i < n {
+        let b = md.byte(i)
+        if b != '<' {
+            out.push_byte(b)
+            i += 1
+            continue
+        }
+        if i + 3 < n && md.byte(i + 1) == '!' && md.byte(i + 2) == '-' && md.byte(i + 3) == '-' {
+            let close = find_str_from(md, i + 4, "-->")
+            if close >= n { i = n } else { i = close + 3 }
+            continue
+        }
+        if i + 1 < n {
+            let c1 = md.byte(i + 1)
+            if c1 == '!' || c1 == '?' {
+                let gt = find_tag_close_m(md, i + 2)
+                i = if gt < n { gt + 1 } else { n }
+                continue
+            }
+            let closing = c1 == '/'
+            let ns = if closing { i + 2 } else { i + 1 }
+            if ns < n && is_alpha_byte(md.byte(ns)) {
+                let ne = ns
+                while ne < n && is_alnum_byte(md.byte(ne)) {
+                    ne += 1
+                }
+                let name = lower_range_m(md, ns, ne)
+                let gt = find_tag_close_m(md, ne)
+                if is_block_html_tag(name) {
+                    out.push_byte('\n')
+                } else if gt < n {
+                    out.push_bytes(md[i..gt + 1])
+                }
+                i = if gt < n { gt + 1 } else { n }
+                continue
+            }
+        }
+        out.push_byte('<')
+        i += 1
+    }
+    return out.to_str() ?? ""
+}
+
+fn strip_cr(line: str) -> str {
+    if line.ends_with("\r") {
+        return line[0..line.len() - 1].clone()
+    }
+    return line.clone()
+}
+
+fn fence_open(line: str) -> str {
+    let t = line.trim_start()
+    if t.starts_with("```") { return "`".clone() }
+    if t.starts_with("~~~") { return "~".clone() }
+    return "".clone()
+}
+
+fn is_fence_close(line: str, ch: str) -> bool {
+    let t = line.trim()
+    if t.len() < 3 || ch.is_empty() { return false }
+    let c = ch.byte(0)
+    let i = 0u64
+    while i < t.len() {
+        if t.byte(i) != c { return false }
+        i += 1
+    }
+    return true
+}
+
+fn is_hr(t: str) -> bool {
+    if t.len() < 3 { return false }
+    let c = t.byte(0)
+    if c != '-' && c != '*' && c != '_' && c != '=' { return false }
+    let i = 0u64
+    let count = 0u64
+    while i < t.len() {
+        let b = t.byte(i)
+        if b == c {
+            count += 1
+        } else if b != ' ' && b != '\t' {
+            return false
+        }
+        i += 1
+    }
+    return count >= 3
+}
+
+fn is_table_separator(t: str) -> bool {
+    let has_dash = false
+    let has_pipe = false
+    let i = 0u64
+    while i < t.len() {
+        let b = t.byte(i)
+        if b == '-' {
+            has_dash = true
+        } else if b == '|' {
+            has_pipe = true
+        } else if b != ':' && b != ' ' && b != '\t' {
+            return false
+        }
+        i += 1
+    }
+    return has_dash && has_pipe
+}
+
+fn is_ref_def(t: str) -> bool {
+    if !t.starts_with("[") { return false }
+    let close = find_byte_simple(t, 1, ']')
+    if close >= t.len() - 1 { return false }
+    if t.byte(close + 1) != ':' { return false }
+    // Footnotes are handled separately.
+    if close >= 2 && t.byte(1) == '^' { return false }
+    return true
+}
+
+fn strip_blockquote_markers(line: str) -> str {
+    let i = 0u64
+    while i < line.len() {
+        let start = i
+        let skipped = 0u64
+        while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t') && skipped < 3 {
+            i += 1
+            skipped += 1
+        }
+        if i < line.len() && line.byte(i) == '>' {
+            i += 1
+            if i < line.len() && line.byte(i) == ' ' { i += 1 }
+            continue
+        }
+        return line[start..].clone()
+    }
+    return "".clone()
+}
+
+fn convert_alert(text: str) -> str {
+    let t = text.trim()
+    if !t.starts_with("[!") { return text.clone() }
+    let close = find_byte_simple(t, 2, ']')
+    if close >= t.len() { return text.clone() }
+    let tag = std.text.upper(t[2..close].clone())
+    let label = ""
+    if tag == "NOTE" { label = "Note:" }
+    if tag == "TIP" { label = "Tip:" }
+    if tag == "IMPORTANT" { label = "Important:" }
+    if tag == "WARNING" { label = "Warning:" }
+    if tag == "CAUTION" { label = "Caution:" }
+    if label.is_empty() { return text.clone() }
+    let rest = t[close + 1..].trim().clone()
+    if rest.is_empty() { return "${label}" }
+    return "${label} ${rest}"
+}
+
+fn strip_heading_prefix(text: str) -> str {
+    let t = text.trim()
+    if t.starts_with("#") {
+        let h = 0u64
+        while h < t.len() && t.byte(h) == '#' { h += 1 }
+        if h >= 1 && h <= 6 && (h == t.len() || t.byte(h) == ' ' || t.byte(h) == '\t') {
+            let rest = t[h..].trim().clone()
+            let len = rest.len()
+            let e = len
+            while e > 0 && rest.byte(e - 1) == '#' { e -= 1 }
+            if e < len && (e == 0 || rest.byte(e - 1) == ' ' || rest.byte(e - 1) == '\t') {
+                return rest[0..e].trim().clone()
+            }
+            return rest
+        }
+    }
+    return text.clone()
+}
+
+fn convert_list_line(text: str) -> str {
+    let i = 0u64
+    while i < text.len() && (text.byte(i) == ' ' || text.byte(i) == '\t') { i += 1 }
+    if i + 1 >= text.len() { return text.clone() }
+    let b = text.byte(i)
+    if (b == '-' || b == '*' || b == '+') && text.byte(i + 1) == ' ' {
+        let indent = text[0..i].clone()
+        let after = text[i + 2..].clone()
+        if after.starts_with("[ ] ") { return "${indent}☐ ${after[4..]}" }
+        if after.starts_with("[x] ") || after.starts_with("[X] ") { return "${indent}☑ ${after[4..]}" }
+        if after == "[ ]" { return "${indent}☐" }
+        if after == "[x]" || after == "[X]" { return "${indent}☑" }
+        return "${indent}• ${after}"
+    }
+    return text.clone()
+}
+
+fn convert_table_row(text: str) -> str {
+    let t = text.trim()
+    if !t.contains("|") { return text.clone() }
+    if !(t.starts_with("|") || t.ends_with("|")) { return text.clone() }
+    let parts = std.text.split(t, "|")
+    let cells = Vec.with_capacity<str>(parts.len())
+    let n = parts.len()
+    let i = 0u64
+    while i < n {
+        let skip_first = i == 0 && parts[i].trim().is_empty()
+        let skip_last = i == n - 1 && parts[i].trim().is_empty()
+        if !skip_first && !skip_last {
+            cells.push(parts[i].trim().clone())
+        }
+        i += 1
+    }
+    return std.text.join(cells, " | ")
+}
+
+fn convert_footnote(text: str) -> str {
+    let t = text.trim()
+    if !t.starts_with("[^") { return text.clone() }
+    let close = find_byte_simple(t, 2, ']')
+    if close >= t.len() - 1 || t.byte(close + 1) != ':' { return text.clone() }
+    let label = t[2..close].clone()
+    let rest = t[close + 2..].trim().clone()
+    if rest.is_empty() { return "[${label}]" }
+    return "[${label}] ${rest}"
+}
+
+// ---------------------------------------------------------------------------
+// Inline rendering
+// ---------------------------------------------------------------------------
+
+fn find_tick_close(s: str, from: u64, ticks: u64) -> u64 {
+    let i = from
+    while i < s.len() {
+        if s.byte(i) == '`' {
+            let r = run_len_m(s, i, '`')
+            if r >= ticks { return i }
+            i += r
+            continue
+        }
+        i += 1
+    }
+    return s.len()
+}
+
+fn find_balanced_paren(s: str, from: u64) -> u64 {
+    let depth = 1u64
+    let i = from
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '\\' && i + 1 < s.len() {
+            i += 2
+            continue
+        }
+        if b == '(' { depth += 1 }
+        else if b == ')' {
+            depth -= 1
+            if depth == 0 { return i }
+        }
+        i += 1
+    }
+    return s.len()
+}
+
+fn link_dest_text(dest: str) -> str {
+    let t = dest.trim()
+    if t.starts_with("<") {
+        let close = find_byte_simple(t, 1, '>')
+        if close < t.len() {
+            return t[1..close].clone()
+        }
+    }
+    let i = 0u64
+    while i < t.len() {
+        if is_space_m(t.byte(i)) { return t[0..i].clone() }
+        i += 1
+    }
+    return t.clone()
+}
+
+fn extract_attr_value(tag_inner: str, attr: str) -> str {
+    let n = tag_inner.len()
+    let i = 0u64
+    while i + attr.len() <= n {
+        let boundary = i == 0 || is_space_m(tag_inner.byte(i - 1))
+        if boundary && ascii_eq_ci(tag_inner, i, attr) {
+            let j0 = i + attr.len()
+            let j1 = j0
+            while j1 < n && is_space_m(tag_inner.byte(j1)) { j1 += 1 }
+            if j1 < n && tag_inner.byte(j1) == '=' {
+                let j2 = j1 + 1
+                while j2 < n && is_space_m(tag_inner.byte(j2)) { j2 += 1 }
+                if j2 < n {
+                    let q = tag_inner.byte(j2)
+                    if q == '"' || q == '\'' {
+                        let vstart = j2 + 1
+                        let k = vstart
+                        while k < n && tag_inner.byte(k) != q { k += 1 }
+                        return tag_inner[vstart..k].clone()
+                    }
+                    let vstart = j2
+                    let k = vstart
+                    while k < n && !is_space_m(tag_inner.byte(k)) && tag_inner.byte(k) != '/' { k += 1 }
+                    return tag_inner[vstart..k].clone()
+                }
+            }
+        }
+        i += 1
+    }
+    return "".clone()
+}
+
+fn is_web_dest(dest: str) -> bool {
+    let lower = lower_range_m(dest, 0u64, dest.len())
+    return lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")
+}
+
+/// Display label plus the visible destination for external links.
+fn link_visible(label: str, dest_raw: str) -> str {
+    let dest = link_dest_text(dest_raw.clone())
+    if dest.is_empty() || !is_web_dest(dest) { return label.clone() }
+    let lab = label.trim()
+    if lab.is_empty() { return dest }
+    if lab == dest { return lab.clone() }
+    return "${lab} (${dest})"
+}
+
+// Returns (handled, consumed, text) for a markdown link or image starting at `start`.
+fn parse_link(s: str, start: u64, is_image: bool, allow_shortcut: bool, depth: u64) -> (bool, u64, str) {
+    if depth >= MAX_INLINE_DEPTH { return (false, 0u64, "".clone()) }
+    let open = if is_image { start + 1 } else { start }
+    if open >= s.len() || s.byte(open) != '[' { return (false, 0u64, "".clone()) }
+    let nest = 1u64
+    let i = open + 1
+    let close = s.len()
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '\\' && i + 1 < s.len() {
+            i += 2
+            continue
+        }
+        if b == '`' {
+            let ticks = run_len_m(s, i, '`')
+            let ce = find_tick_close(s, i + ticks, ticks)
+            if ce < s.len() {
+                i = ce + ticks
+                continue
+            }
+        }
+        if b == '[' {
+            nest += 1
+            if nest > MAX_LINK_BRACKETS { return (false, 0u64, "".clone()) }
+        } else if b == ']' {
+            nest -= 1
+            if nest == 0 {
+                close = i
+                break
+            }
+        }
+        i += 1
+    }
+    if close >= s.len() { return (false, 0u64, "".clone()) }
+    let inner = s[open + 1..close].clone()
+    let after = close + 1
+    if after < s.len() && s.byte(after) == '(' {
+        let close_p = find_balanced_paren(s, after + 1)
+        if close_p < s.len() {
+            let dest = s[after + 1..close_p].clone()
+            if is_image {
+                let alt = render_inline_depth(inner, depth + 1u64)
+                return (true, close_p + 1 - start, alt.trim().clone())
+            }
+            let rendered = render_inline_depth(inner, depth + 1u64)
+            let text = if rendered.trim().is_empty() { link_dest_text(dest.clone()) } else { rendered }
+            return (true, close_p + 1 - start, link_visible(text.trim(), dest))
+        }
+    }
+    if after < s.len() && s.byte(after) == '[' {
+        let close_r = find_byte_simple(s, after + 1, ']')
+        if close_r < s.len() {
+            let source = if inner.trim().is_empty() { s[after + 1..close_r].clone() } else { inner.clone() }
+            let text = render_inline_depth(source, depth + 1u64)
+            return (true, close_r + 1 - start, text.trim().clone())
+        }
+    }
+    if !allow_shortcut { return (false, 0u64, "".clone()) }
+    // Shortcut reference: only for plain single-word labels so `arr[0]` stays intact.
+    if inner.is_empty() || inner.contains(" ") || inner.contains("\t") || inner.starts_with("!") || inner.starts_with("^") {
+        return (false, 0u64, "".clone())
+    }
+    let all_digits = true
+    for db in 0..inner.len() {
+        if !(inner.byte(db) >= '0' && inner.byte(db) <= '9') {
+            all_digits = false
+            break
+        }
+    }
+    if all_digits { return (false, 0u64, "".clone()) }
+    let text = render_inline_depth(inner, depth + 1u64)
+    return (true, close + 1 - start, text.trim().clone())
+}
+
+// Returns (handled, next_index, emitted) for `<...>` at `start`.
+fn parse_angle(s: str, start: u64) -> (bool, u64, str) {
+    if start + 1 >= s.len() { return (false, 0u64, "".clone()) }
+    let gt = find_tag_close_m(s, start + 1)
+    if gt >= s.len() { return (false, 0u64, "".clone()) }
+    let inner = s[start + 1..gt].clone()
+    if inner.is_empty() { return (false, 0u64, "".clone()) }
+    if !inner.contains(" ") && !inner.contains("\t") && !inner.contains("<") {
+        if inner.starts_with("http://") || inner.starts_with("https://") || inner.starts_with("mailto:") || inner.contains("@") {
+            let emitted = if inner.starts_with("mailto:") { inner[7..].clone() } else { inner.clone() }
+            return (true, gt + 1, emitted)
+        }
+    }
+    if inner.starts_with("!") {
+        if inner.starts_with("!--") {
+            let close = find_str_from(s, start + 4, "-->")
+            if close < s.len() { return (true, close + 3, "".clone()) }
+            return (true, s.len(), "".clone())
+        }
+        return (true, gt + 1, "".clone())
+    }
+    let closing = inner.starts_with("/")
+    let ns = if closing { 1u64 } else { 0u64 }
+    if ns >= inner.len() || !is_alpha_byte(inner.byte(ns)) { return (false, 0u64, "".clone()) }
+    if inner.contains("<") { return (false, 0u64, "".clone()) }
+    let ne = ns
+    while ne < inner.len() && is_alnum_byte(inner.byte(ne)) { ne += 1 }
+    let name = lower_range_m(inner, ns, ne)
+    if !closing && name == "img" {
+        let alt = extract_attr_value(inner, "alt")
+        return (true, gt + 1, alt)
+    }
+    if name == "br" || name == "hr" {
+        return (true, gt + 1, "\n".clone())
+    }
+    return (true, gt + 1, "".clone())
+}
+
+fn find_emphasis_close(s: str, from: u64, ch: u8, mlen: u64) -> u64 {
+    let i = from
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '\\' && i + 1 < s.len() {
+            i += 2
+            continue
+        }
+        if b == '`' {
+            let ticks = run_len_m(s, i, '`')
+            let ce = find_tick_close(s, i + ticks, ticks)
+            if ce < s.len() {
+                i = ce + ticks
+                continue
+            }
+        }
+        if b == ch {
+            let r = run_len_m(s, i, ch)
+            if r >= mlen {
+                let before_ok = i > from && !is_space_m(s.byte(i - 1))
+                let after_ok = true
+                if ch == '_' && i + r < s.len() && is_alnum_byte(s.byte(i + r)) {
+                    after_ok = false
+                }
+                if before_ok && after_ok { return i }
+            }
+            i += r
+            continue
+        }
+        i += 1
+    }
+    return s.len()
+}
+
+/// Render inline markdown/HTML in one line to plain text.
+fn find_close_anchor(s: str, from: u64) -> u64 {
+    let i = from
+    while i + 3u64 < s.len() {
+        if s.byte(i) == '<' && s.byte(i + 1u64) == '/' && ascii_eq_ci(s, i + 2u64, "a") {
+            let after = i + 3u64
+            if after >= s.len() || is_space_m(s.byte(after)) || s.byte(after) == '>' {
+                return i
+            }
+        }
+        i += 1u64
+    }
+    return s.len()
+}
+
+pub fn render_inline(s: str) -> str {
+    return render_inline_depth(s, 0u64)
+}
+
+fn render_inline_depth(s: str, depth: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let n = s.len()
+    if depth >= MAX_INLINE_DEPTH { return s.clone() }
+    let has_anchor_close = s.contains("</a") || s.contains("</A")
+    let i = 0u64
+    while i < n {
+        let b = s.byte(i)
+        if b == '\\' && i + 1 < n && is_punct_m(s.byte(i + 1)) {
+            out.push_byte(s.byte(i + 1))
+            i += 2
+            continue
+        }
+        if b == '`' {
+            let ticks = run_len_m(s, i, '`')
+            let close = find_tick_close(s, i + ticks, ticks)
+            if close < n {
+                out.push_str(s[i + ticks..close].clone())
+                i = close + ticks
+                continue
+            }
+            i += ticks
+            let k = 0u64
+            while k < ticks {
+                out.push_byte('`')
+                k += 1
+            }
+            continue
+        }
+        if b == '!' && i + 1 < n && s.byte(i + 1) == '[' {
+            let allow_shortcut = true
+            let res = parse_link(s, i, true, allow_shortcut, depth)
+            if res.0 {
+                out.push_str(res.2)
+                i += res.1
+                continue
+            }
+            out.push_byte('!')
+            i += 1
+            continue
+        }
+        if b == '[' {
+            let prev_ok = i == 0 || !is_alnum_byte(s.byte(i - 1))
+            let res = parse_link(s, i, false, prev_ok, depth)
+            if res.0 {
+                out.push_str(res.2)
+                i += res.1
+                continue
+            }
+            out.push_byte('[')
+            i += 1
+            continue
+        }
+        if b == '<' {
+            let gt = find_tag_close_m(s, i + 1u64)
+            if gt < s.len() {
+                let tag = s[i + 1u64..gt].clone()
+                let closing = tag.starts_with("/")
+                let ns = if closing { 1u64 } else { 0u64 }
+                if ns < tag.len() && is_alpha_byte(tag.byte(ns)) {
+                    let ne = ns
+                    while ne < tag.len() && is_alnum_byte(tag.byte(ne)) { ne += 1u64 }
+                    let name = lower_range_m(tag, ns, ne)
+                    if name == "a" && !closing && has_anchor_close {
+                        let href = html.decode_entities(extract_attr_value(tag.clone(), "href")).trim().clone()
+                        if is_web_dest(href) {
+                            // Find the matching closing </a> (case-insensitive).
+                            let close_a = find_close_anchor(s, gt + 1u64)
+                            if close_a < s.len() {
+                                let inner_text = render_inline_depth(s[gt + 1u64..close_a].clone(), depth + 1u64)
+                                let shown = link_visible(inner_text.trim(), href)
+                                out.push_str(shown)
+                                let close_gt = find_tag_close_m(s, close_a + 2u64)
+                                i = if close_gt < s.len() { close_gt + 1u64 } else { s.len() }
+                                continue
+                            }
+                        }
+                    }
+                }
+            }
+            let res = parse_angle(s, i)
+            if res.0 {
+                out.push_str(res.2)
+                i = res.1
+                continue
+            }
+            out.push_byte('<')
+            i += 1
+            continue
+        }
+        if b == '*' || b == '_' || b == '~' {
+            let run = run_len_m(s, i, b)
+            if b == '~' {
+                if run >= 2 {
+                    let after = i + 2
+                    let open_ok = after < n && !is_space_m(s.byte(after))
+                    if open_ok {
+                        let close = find_emphasis_close(s, after, b, 2)
+                        if close < n {
+                            let inner = s[after..close].clone()
+                            out.push_str(render_inline_depth(inner, depth + 1u64))
+                            i = close + 2
+                            continue
+                        }
+                    }
+                }
+                let k = 0u64
+                while k < run {
+                    out.push_byte('~')
+                    k += 1
+                }
+                i += run
+                continue
+            }
+            let mlen = if run >= 2 {
+                if run > 3 { 2u64 } else { run }
+            } else {
+                1u64
+            }
+            let after = i + mlen
+            let boundary_ok = if b == '_' { i == 0 || !is_alnum_byte(s.byte(i - 1)) } else { true }
+            let open_ok = after < n && !is_space_m(s.byte(after)) && boundary_ok
+            if open_ok {
+                let close = find_emphasis_close(s, after, b, mlen)
+                if close < n {
+                    let inner = s[after..close].clone()
+                    out.push_str(render_inline_depth(inner, depth + 1u64))
+                    i = close + mlen
+                    continue
+                }
+            }
+            let k = 0u64
+            while k < run {
+                out.push_byte(b)
+                k += 1
+            }
+            i += run
+            continue
+        }
+        out.push_byte(b)
+        i += 1
+    }
+    return out.to_str() ?? ""
+}
+
+/// Convert GitHub-flavored Markdown (with embedded HTML) into readable plain text.
+fn collect_ref_defs(md: str) -> Map<str, str> {
+    let defs = Map.new<str, str>()
+    for raw in md.lines() {
+        let t = strip_cr(raw).trim().clone()
+        if !is_ref_def(t) { continue }
+        let close = find_byte_simple(t, 1u64, ']')
+        if close >= t.len() { continue }
+        let key = lower_range_m(t, 1u64, close)
+        if key.is_empty() { continue }
+        let rest = t[close + 1u64..].trim().clone()
+        if !rest.starts_with(":") { continue }
+        let url = link_dest_text(rest[1..].trim().clone())
+        if !url.is_empty() && is_web_dest(url) {
+            defs.insert(key, url)
+        }
+    }
+    return defs
+}
+
+fn expand_ref_links(line: str, defs: Map<str, str>) -> str {
+    if defs.len() == 0 || !line.contains("[") { return line.clone() }
+    let out = std.bytes.Bytes.with_capacity(line.len() + 64u64)
+    let n = line.len()
+    let i = 0u64
+    while i < n {
+        let b = line.byte(i)
+        if b == '[' && !(i > 0 && line.byte(i - 1u64) == '!') {
+            let close = find_byte_simple(line, i + 1u64, ']')
+            if close < n {
+                let label = line[i + 1u64..close].clone()
+                let consumed = close + 1u64
+                let ref_name = label.clone()
+                if consumed < n && line.byte(consumed) == '[' {
+                    let close2 = find_byte_simple(line, consumed + 1u64, ']')
+                    if close2 < n {
+                        let r = line[consumed + 1u64..close2].clone()
+                        if !r.trim().is_empty() { ref_name = r }
+                        consumed = close2 + 1u64
+                    }
+                } else if consumed < n && line.byte(consumed) == '(' {
+                    // Existing inline link: leave it for parse_link.
+                    out.push_byte(b)
+                    i += 1u64
+                    continue
+                }
+                let key = lower_range_m(ref_name.trim(), 0u64, ref_name.trim().len())
+                if defs.lookup(key) is .Some(url) {
+                    out.push_str("[${label}](${url})")
+                    i = consumed
+                    continue
+                }
+            }
+        }
+        out.push_byte(b)
+        i += 1u64
+    }
+    return out.to_str() ?? line.clone()
+}
+
+pub fn markdown_to_text(md: str) -> str {
+    let source = cap_chars(md, MARKDOWN_MAX_INPUT_CHARS)
+    let prepared = preprocess_blocks(source.clone())
+    let defs = collect_ref_defs(source)
+    let out = std.bytes.Bytes.with_capacity(prepared.len())
+    let in_fence = false
+    let fence_ch: str = ""
+    let have_content = false
+    let blanks = 0u64
+    for raw in std.text.split(prepared, "\n") {
+        let line = strip_cr(raw)
+        if in_fence {
+            if is_fence_close(line, fence_ch) {
+                in_fence = false
+                fence_ch = ""
+                continue
+            }
+            let code_line = line.trim_end()
+            if code_line.is_empty() {
+                blanks += 1
+                continue
+            }
+            if have_content {
+                out.push_byte('\n')
+                if blanks > 0 { out.push_byte('\n') }
+            }
+            out.push_str(code_line.clone())
+            have_content = true
+            blanks = 0
+            continue
+        }
+        let fo = fence_open(line)
+        if !fo.is_empty() {
+            in_fence = true
+            fence_ch = fo
+            continue
+        }
+        let t0 = line.trim().clone()
+        if t0.is_empty() {
+            blanks += 1
+            continue
+        }
+        if is_table_separator(t0) { continue }
+        if is_hr(t0) {
+            blanks += 1
+            continue
+        }
+        if is_ref_def(t0) { continue }
+
+        let text = strip_blockquote_markers(line)
+        if text.trim().is_empty() {
+            blanks += 1
+            continue
+        }
+        let text = expand_ref_links(text, defs)
+        let text = convert_alert(text)
+        let text = convert_footnote(text)
+        let text = strip_heading_prefix(text)
+        let text = convert_list_line(text)
+        let text = convert_table_row(text)
+        if text.trim().is_empty() { continue }
+        let rendered = render_inline(text)
+        let decoded = html.decode_entities(rendered)
+        if decoded.trim().is_empty() {
+            blanks += 1
+            continue
+        }
+        let final_line = decoded.trim_end().clone()
+        if have_content {
+            out.push_byte('\n')
+            if blanks > 0 { out.push_byte('\n') }
+        }
+        out.push_str(final_line)
+        have_content = true
+        blanks = 0
+    }
+    let text = out.to_str() ?? ""
+    return cap_chars(text.trim().clone(), HTML_TEXT_CAP_CHARS)
+}

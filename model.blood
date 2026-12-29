@@ -1,0 +1,234 @@
+namespace bloodnews
+
+/// Application identity used in HTTP headers and terminal titles.
+pub const APP_NAME: str = "bloodnews"
+pub const APP_VERSION: str = "0.1.0"
+pub const USER_AGENT: str = "bloodnews/0.1"
+
+/// One normalized item as produced by a source adapter, before it touches the DB.
+pub struct RawItem {
+    pub source: str = ""
+    pub external_id: str = ""
+    pub url: str = ""
+    pub title: str = ""
+    pub summary: str = ""
+    pub author: str = ""
+    pub tags: Vec<str> = Vec.new<str>()
+    pub published_at: i64 = 0
+    pub engagement: i64 = 0
+    pub content_text: str = ""
+}
+
+/// A stored news item (mirrors the `items` table, tags/topics decoded to lists).
+pub struct Item {
+    pub id: u64 = 0
+    pub source: str = ""
+    pub external_id: str = ""
+    pub url: str = ""
+    pub canonical_url: str = ""
+    pub title: str = ""
+    pub summary: str = ""
+    pub author: str = ""
+    pub tags: Vec<str> = Vec.new<str>()
+    pub topics: Vec<str> = Vec.new<str>()
+    pub published_at: i64 = 0
+    pub fetched_at: i64 = 0
+    pub engagement: i64 = 0
+    pub content_text: str = ""
+    pub content_fetched_at: i64 = 0
+    pub ai_summary: str = ""
+    pub ai_provider: str = ""
+    pub ai_at: i64 = 0
+    pub starred: bool = false
+    pub saved: bool = false
+    pub saved_path: str = ""
+    pub read: bool = false
+}
+
+/// Row shape decoded straight from SQLite (`tags`/`topics` are JSON text).
+@derive(sql.Row)
+pub struct ItemRow {
+    pub id: u64
+    pub source: str
+    pub external_id: str
+    pub url: str
+    pub canonical_url: str
+    pub title: str
+    pub summary: str
+    pub author: str
+    pub tags: str
+    pub topics: str
+    pub published_at: i64
+    pub fetched_at: i64
+    pub engagement: i64
+    pub content_text: str
+    pub content_fetched_at: i64
+    pub ai_summary: str
+    pub ai_provider: str
+    pub ai_at: i64
+    pub starred: bool
+    pub saved: bool
+    pub saved_path: str
+    pub read: bool
+}
+
+pub fn ItemRow.to_item(r: ItemRow) -> Item {
+    Item {
+        id: r.id,
+        source: r.source.clone(),
+        external_id: r.external_id.clone(),
+        url: r.url.clone(),
+        canonical_url: r.canonical_url.clone(),
+        title: r.title.clone(),
+        summary: r.summary.clone(),
+        author: r.author.clone(),
+        tags: decode_str_list(r.tags),
+        topics: decode_str_list(r.topics),
+        published_at: r.published_at,
+        fetched_at: r.fetched_at,
+        engagement: r.engagement,
+        content_text: r.content_text.clone(),
+        content_fetched_at: r.content_fetched_at,
+        ai_summary: r.ai_summary.clone(),
+        ai_provider: r.ai_provider.clone(),
+        ai_at: r.ai_at,
+        starred: r.starred,
+        saved: r.saved,
+        saved_path: r.saved_path.clone(),
+        read: r.read,
+    }
+}
+
+/// Encode a string list as JSON text for the DB.
+pub fn encode_str_list(xs: Vec<str>) -> str {
+    std.json.encode(xs)
+}
+
+/// Decode a JSON string list from the DB, falling back to empty on bad data.
+pub fn decode_str_list(text: str) -> Vec<str> {
+    let parsed: Vec<str> = std.json.decode<Vec<str>>(text) ?? Vec.new<str>()
+    parsed
+}
+
+/// A view model computed by the worker: item plus ranking score and display label.
+pub struct ItemView {
+    pub item: Item = Item {}
+    pub score: f64 = 0.0
+    pub source_label: str = ""
+}
+
+/// True for any item fetched through the opt-in X source.
+pub fn source_is_x(source: str) -> bool {
+    return source == "x" || source.starts_with("x:")
+}
+
+/// Display label for an item's source: RSS shows the feed name, Reddit the subreddit,
+/// X shows @handle or the list id.
+pub fn source_label_for(item: Item) -> str {
+    if item.source.starts_with("rss:") {
+        return item.source[4..].clone()
+    }
+    if item.source == "reddit" {
+        for t in item.tags {
+            if t.starts_with("r/") { return t.clone() }
+        }
+        return "reddit".clone()
+    }
+    if item.source.starts_with("x:list:") {
+        return "x list ${item.source[7..]}"
+    }
+    if item.source.starts_with("x:") {
+        return "@${item.source[2..]}"
+    }
+    if item.source == "x" {
+        return "x".clone()
+    }
+    item.source.clone()
+}
+
+/// Environment-provided API credentials, read once on the main thread before workers start.
+pub struct ApiSecrets {
+    pub github_token: str = ""
+    pub dailydev_token: str = ""
+    pub reddit_id: str = ""
+    pub reddit_secret: str = ""
+    pub x_bearer_token: str = ""
+}
+
+/// Persisted source cursor (for example X `since_id` or cached user ID).
+pub struct CursorEntry {
+    pub key: str = ""
+    pub value: str = ""
+}
+
+/// Per-source outcome of one refresh run. `ok` is false for errors, true for success or skip.
+pub struct SourceStatus {
+    pub source: str = ""
+    pub ok: bool = true
+    pub message: str = ""
+}
+
+/// One stored credential/account reported by a provider CLI (never a secret).
+pub struct OcAccount {
+    pub id: str = ""
+    pub label: str = ""
+    pub integration: str = ""
+    pub integration_name: str = ""
+}
+
+/// One AI provider install state.
+pub struct ProviderInfo {
+    pub id: str = ""
+    pub label: str = ""
+    pub available: bool = false
+}
+
+/// Commands sent from the UI to the database worker.
+pub enum DbCmd {
+    Items
+    ToggleStar { id: u64 }
+    Save { id: u64 }
+    Delete { id: u64 }
+    MarkRead { id: u64 }
+    GetBrief { day: str, provider: str }
+    SaveBrief { day: str, provider: str, text: str }
+}
+
+/// Commands sent from the UI to the fetch worker.
+pub enum FetchCmd {
+    Refresh
+    UpdateConfig { cfg: Config }
+    UpdateSecrets { secrets: ApiSecrets }
+    LoadArticle { id: u64 }
+    ReloadArticle { id: u64 }
+    LoadArticleImage { id: u64, max_cols: u64, max_rows: u64 }
+    LoadNativeImage { id: u64, max_w: u32, max_h: u32 }
+    OpenUrl { url: str }
+    LoadRepo { repo: str }
+    LoadRepoFile { repo: str, path: str, branch: str }
+    XCompliance
+}
+
+/// Commands sent from the UI to the AI worker.
+pub enum AiCmd {
+    Summary { id: u64, provider: str, model: str }
+    Brief { day: str, provider: str, model: str, ids: Vec<u64> }
+    SwitchAccount { integration: str, credential: str }
+}
+
+/// Replies from all workers back to the UI.
+pub enum Msg {
+    Items { items: Vec<ItemView> }
+    RefreshDone { statuses: Vec<SourceStatus> }
+    Article { id: u64, text: str, error: Option<str> }
+    ReaderImage { id: u64, image: ImageBlock, error: Option<str> }
+    NativeImage { id: u64, url: str, image: NativeImage, error: Option<str> }
+    Summary { id: u64, provider: str, text: str, error: Option<str> }
+    BriefLookup { day: str, provider: str, text: str }
+    Brief { day: str, provider: str, text: str, error: Option<str> }
+    Account { provider: str, credential: str, error: Option<str> }
+    Saved { id: u64, path: str, error: Option<str> }
+    Repo { repo: str, info: RepoInfo, error: Option<str> }
+    RepoFile { repo: str, path: str, file: RepoFileData, error: Option<str> }
+    Status { text: str, error: bool }
+}

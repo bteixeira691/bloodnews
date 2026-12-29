@@ -1,0 +1,288 @@
+namespace bloodnews
+
+priv fn s_key_ev(code: u32) -> terminal.Event {
+    return terminal.Event.Key { code, mods: 0u8, kind: terminal.KEY_PRESS, key: code, us_key: .None }
+}
+
+priv fn s_state() -> SetupState needs { std.sys.Fs, std.sys.Env } {
+    let paths = Paths {
+        config_path: "/cfg/config.toml".clone(),
+        db_path: "/data/news.db".clone(),
+        cache_dir: "/cache".clone(),
+        sandbox_dir: "/cache/sandbox".clone(),
+        secrets_dir: "/cfg/secrets".clone(),
+        secrets_file: "/cfg/secrets/credentials.toml".clone(),
+    }
+    let cfg = Config.defaults()
+    cfg.vault_root = "/Users/me/Vault".clone()
+    cfg.notes_dir = "news".clone()
+    let providers = provider_infos([false, false, true, false])
+    let secrets = ApiSecrets {}
+    let models = Vec.new<str>()
+    models.push("opencode-go/m1".clone())
+    models.push("opencode-go/m2".clone())
+    models.push("opencode-go/m3".clone())
+    return SetupState.init(paths, cfg, providers, secrets, models)
+}
+
+test "setup_navigation_sources_model_and_review" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/Users/me/Vault")?
+        std.sys.Fs.make_dir_all("/cfg")?
+        std.sys.Fs.write_atomic("/cfg/config.toml", DEFAULT_CONFIG)?
+        let st = s_state()
+        assert st.step == SetupStep.Welcome
+        assert st.vault_input == "/Users/me/Vault"
+        assert st.vault_check.starts_with("✓")
+        assert st.provider_sel == 0u64
+        assert setup_steps(st).len() == 6
+        assert handle_setup_key(mut st, s_key_ev(terminal.KEY_ENTER)) == tui.Action.Redraw
+        assert st.step == SetupStep.Vault
+        assert handle_setup_key(mut st, s_key_ev(terminal.KEY_ENTER)) == tui.Action.Redraw
+        assert st.step == SetupStep.Provider
+        // Move to OpenCode (row 3: auto, claude, gemini, opencode).
+        let _ = handle_setup_key(mut st, s_key_ev('j'))
+        let _ = handle_setup_key(mut st, s_key_ev('j'))
+        let _ = handle_setup_key(mut st, s_key_ev('j'))
+        assert st.provider_sel == 3u64
+        assert handle_setup_key(mut st, s_key_ev(terminal.KEY_ENTER)) == tui.Action.Redraw
+        assert st.cfg.llm_provider == "opencode"
+        assert st.step == SetupStep.Model
+        assert setup_steps(st).len() == 7
+        let _ = handle_setup_key(mut st, s_key_ev('j'))
+        assert st.model_sel == 1u64
+        assert handle_setup_key(mut st, s_key_ev(terminal.KEY_ENTER)) == tui.Action.Redraw
+        assert st.step == SetupStep.Sources
+        match st.cfg.llm_models.lookup("opencode") {
+            .Some(m) => assert m == "opencode-go/m1",
+            .None => assert false,
+        }
+        // Toggle Dev.to off.
+        let _ = handle_setup_key(mut st, s_key_ev('j'))
+        assert st.sources_sel == 1u64
+        let _ = handle_setup_key(mut st, s_key_ev(' '))
+        assert !st.cfg.devto
+        let _ = handle_setup_key(mut st, s_key_ev(terminal.KEY_ENTER))
+        assert st.step == SetupStep.Secrets
+        let _ = handle_setup_key(mut st, s_key_ev(terminal.KEY_ESCAPE))
+        assert st.step == SetupStep.Sources
+        let _ = handle_setup_key(mut st, s_key_ev(terminal.KEY_ENTER))
+        assert st.step == SetupStep.Secrets
+
+        let t = tui.TestApp.new<SetupMsg>(100, 30)
+        let _ = t.draw() { v => draw_setup(mut st, mut v) }
+        assert t.contains("API tokens (optional)")
+        assert t.contains("GITHUB_TOKEN")
+        assert t.contains("Continue to review")
+
+        let _ = handle_setup_key(mut st, s_key_ev('j'))
+        let _ = handle_setup_key(mut st, s_key_ev('j'))
+        let _ = handle_setup_key(mut st, s_key_ev('j'))
+        let _ = handle_setup_key(mut st, s_key_ev('j'))
+        let _ = handle_setup_key(mut st, s_key_ev('j'))
+        assert st.secret_sel == 5u64
+        let _ = handle_setup_key(mut st, s_key_ev(terminal.KEY_ENTER))
+        assert st.step == SetupStep.Review
+        let _ = t.draw() { v => draw_setup(mut st, mut v) }
+        assert t.contains("Review & finish")
+        assert t.contains("/Users/me/Vault")
+        assert t.contains("OpenCode (opencode)")
+        assert t.contains("opencode-go/m1")
+        assert t.contains("Hacker News, GitHub, daily.dev, Reddit, RSS / Atom")
+
+        // Enter saves config, creates folders, and quits the setup loop.
+        assert handle_setup_key(mut st, s_key_ev(terminal.KEY_ENTER)) == tui.Action.Quit
+        let text = std.sys.Fs.read_text("/cfg/config.toml")?
+        let saved = match parse_config(text) {
+            .Ok(c) => c,
+            .Err(e) => fail ConfigError { message: e.message },
+        }
+        assert saved.vault_root == "/Users/me/Vault"
+        assert saved.llm_provider == "opencode"
+        assert !saved.devto
+        assert saved.hackernews && saved.github && saved.rss
+        match saved.llm_models.lookup("opencode") {
+            .Some(m) => assert m == "opencode-go/m1",
+            .None => assert false,
+        }
+        assert std.sys.Fs.exists("/Users/me/Vault/news")?
+    }
+}
+
+test "setup_vault_path_editing_and_validation" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/cfg")?
+        std.sys.Fs.write_atomic("/cfg/config.toml", DEFAULT_CONFIG)?
+        let st = s_state()
+        let _ = handle_setup_key(mut st, s_key_ev(terminal.KEY_ENTER)) // to Vault
+        // Clear with Ctrl-U, type a new path with spaces.
+        let ctrl_u = terminal.Event.Key { code: 21u32, mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS, key: 21u32, us_key: .None }
+        let _ = handle_setup_key(mut st, ctrl_u)
+        assert st.vault_input.is_empty()
+        for code in "My Vault".chars() {
+            if code == ' ' {
+                let _ = handle_setup_key(mut st, s_key_ev(0x20u32))
+            } else {
+                let _ = handle_setup_key(mut st, s_key_ev(code))
+            }
+        }
+        assert st.vault_input == "My Vault"
+        // Relative path is rejected and stays on the Vault step.
+        let _ = handle_setup_key(mut st, s_key_ev(terminal.KEY_ENTER))
+        assert st.step == SetupStep.Vault
+        assert st.error.contains("absolute")
+        // Type an absolute path with spaces, then submit.
+        let ctrl_u2 = terminal.Event.Key { code: 21u32, mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS, key: 21u32, us_key: .None }
+        let _ = handle_setup_key(mut st, ctrl_u2)
+        for code in "/tmp/My Vault".chars() {
+            if code == ' ' {
+                let _ = handle_setup_key(mut st, s_key_ev(0x20u32))
+            } else {
+                let _ = handle_setup_key(mut st, s_key_ev(code))
+            }
+        }
+        assert st.vault_input == "/tmp/My Vault"
+        let _ = handle_setup_key(mut st, s_key_ev(terminal.KEY_ENTER))
+        assert st.step == SetupStep.Provider
+        assert st.error.is_empty()
+        assert st.cfg.vault_root == "/tmp/My Vault"
+    }
+}
+
+test "setup_secret_input_is_masked_and_saved_privately" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let tmp = std.r#test.TempDir.with_prefix("bn-setup")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path()
+        let paths = Paths {
+            config_path: "${base}/config.toml".clone(),
+            db_path: "${base}/news.db".clone(),
+            cache_dir: "${base}/cache".clone(),
+            sandbox_dir: "${base}/cache/sandbox".clone(),
+            secrets_dir: "${base}/secrets".clone(),
+            secrets_file: "${base}/secrets/credentials.toml".clone(),
+        }
+        std.sys.Fs.write_atomic(paths.config_path, DEFAULT_CONFIG)?
+        let cfg = Config.defaults()
+        cfg.vault_root = "${base}/Vault".clone()
+        let providers = provider_infos([false, false, true, false])
+        let models = Vec.new<str>()
+        models.push("opencode-go/m1".clone())
+        let st = SetupState.init(paths, cfg, providers, ApiSecrets {}, models)
+        st.step = SetupStep.Secrets
+        let _ = handle_setup_key(mut st, s_key_ev(terminal.KEY_ENTER))
+        assert st.secret_editing
+        for code in "tok-en-secret-1".chars() {
+            let _ = handle_setup_key(mut st, s_key_ev(code))
+        }
+        assert st.secret_buffer == "tok-en-secret-1"
+        // Space is ignored in secret input.
+        let _ = handle_setup_key(mut st, s_key_ev(0x20u32))
+        assert st.secret_buffer == "tok-en-secret-1"
+
+        let t = tui.TestApp.new<SetupMsg>(100, 30)
+        let _ = t.draw() { v => draw_setup(mut st, mut v) }
+        assert t.contains("Editing GITHUB_TOKEN")
+        assert t.contains("•••••••••••••••")
+        assert !t.contains("tok-en-secret-1")
+
+        let _ = handle_setup_key(mut st, s_key_ev(terminal.KEY_ENTER))
+        assert !st.secret_editing
+        assert st.secret_file[0]
+        assert st.secret_buffer.is_empty()
+        assert st.secret_note.contains("Saved GITHUB_TOKEN")
+        let text = std.sys.Fs.read_text(paths.secrets_file)?
+        assert text.contains("GITHUB_TOKEN")
+        assert text.contains("tok-en-secret-1")
+        let st_file = std.sys.Fs.stat(paths.secrets_file)?
+        assert (st_file.mode & 0o777u16) == 0o600u16
+        // UI text never shows the stored value.
+        let t2 = tui.TestApp.new<SetupMsg>(100, 30)
+        let _ = t2.draw() { v => draw_setup(mut st, mut v) }
+        assert !t2.contains("tok-en-secret-1")
+        // Empty value clears the entry.
+        let _ = handle_setup_key(mut st, s_key_ev(terminal.KEY_ENTER))
+        let _ = handle_setup_key(mut st, s_key_ev(terminal.KEY_ENTER))
+        assert !st.secret_file[0]
+        let cleared = std.sys.Fs.read_text(paths.secrets_file)?
+        assert !cleared.contains("tok-en-secret-1")
+    }
+}
+
+test "setup_cancel_and_escape_behaviour" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let st = s_state()
+        assert handle_setup_key(mut st, s_key_ev(terminal.KEY_ESCAPE)) == tui.Action.Quit
+        st.step = SetupStep.Vault
+        let _ = handle_setup_key(mut st, s_key_ev(terminal.KEY_ESCAPE))
+        assert st.step == SetupStep.Welcome
+        st.step = SetupStep.Secrets
+        st.secret_editing = true
+        st.secret_buffer = "abc".clone()
+        let _ = handle_setup_key(mut st, s_key_ev(terminal.KEY_ESCAPE))
+        assert !st.secret_editing
+        assert st.secret_buffer.is_empty()
+        assert st.step == SetupStep.Secrets
+    }
+}
+
+test "setup_draws_each_step" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/Users/me/Vault")?
+        let st = s_state()
+        let t = tui.TestApp.new<SetupMsg>(100, 30)
+        let _ = t.draw() { v => draw_setup(mut st, mut v) }
+        assert t.contains("Welcome to bloodnews")
+        assert t.contains("1 Welcome")
+        st.step = SetupStep.Vault
+        let _ = t.draw() { v => draw_setup(mut st, mut v) }
+        assert t.contains("Obsidian vault")
+        assert t.contains("✓ directory found")
+        st.step = SetupStep.Provider
+        let _ = t.draw() { v => draw_setup(mut st, mut v) }
+        assert t.contains("AI provider")
+        assert t.contains("Auto")
+        assert t.contains("opencode")
+        assert t.contains("not installed")
+        st.step = SetupStep.Sources
+        let _ = t.draw() { v => draw_setup(mut st, mut v) }
+        assert t.contains("[x]")
+        assert t.contains("daily.dev")
+        st.step = SetupStep.Model
+        let _ = t.draw() { v => draw_setup(mut st, mut v) }
+        assert t.contains("OpenCode model")
+        assert t.contains("(CLI default model)")
+        assert t.contains("opencode-go/m1")
+        assert t.contains("j/k choose")
+        st.step = SetupStep.Review
+        let _ = t.draw() { v => draw_setup(mut st, mut v) }
+        assert t.contains("Review & finish")
+    }
+}
+
+
+test "setup_model_list_scrolls_and_keeps_hints_visible" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/Users/me/Vault")?
+        let paths = Paths { config_path: "/cfg/config.toml".clone(), secrets_file: "/cfg/secrets/credentials.toml".clone() }
+        let cfg = Config.defaults()
+        cfg.llm_provider = "opencode".clone()
+        let providers = provider_infos([false, false, true, false])
+        let models = Vec.new<str>()
+        for i in 0..24u64 {
+            models.push("opencode-go/model-${i}".clone())
+        }
+        let st = SetupState.init(paths, cfg, providers, ApiSecrets {}, models)
+        st.step = SetupStep.Provider
+        let _ = handle_setup_key(mut st, s_key_ev(terminal.KEY_ENTER))
+        assert st.step == SetupStep.Model
+        let _ = handle_setup_key(mut st, s_key_ev('G'))
+        assert st.model_sel == 24u64
+        assert st.model_offset > 0u64
+        let t = tui.TestApp.new<SetupMsg>(100, 30)
+        let _ = t.draw() { v => draw_setup(mut st, mut v) }
+        assert t.contains("opencode-go/model-23")
+        assert t.contains("showing ")
+        assert t.contains("j/k choose")
+    }
+}

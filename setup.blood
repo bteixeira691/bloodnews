@@ -1,0 +1,1353 @@
+namespace bloodnews
+
+@derive(Copy, Eq)
+pub enum SetupStep { Welcome, Vault, Provider, Model, Sources, Secrets, Review }
+
+@derive(Copy, Eq)
+pub enum SetupOutcome { None, Saved, Skipped }
+
+pub enum SetupMsg {
+    Noop
+    VaultChanged { text: str }
+    ProviderPick { ix: u64 }
+    ModelPick { ix: u64 }
+    ToggleSource { idx: u64 }
+    Next
+    Back
+    Finish
+    Skip
+}
+
+pub struct SetupState {
+    pub step: SetupStep = SetupStep.Welcome,
+    pub outcome: SetupOutcome = SetupOutcome.None,
+    pub cfg: Config = Config.defaults(),
+    pub config_path: str = "",
+    pub config_display: str = "",
+    pub secrets_path: str = "",
+    pub secrets_display: str = "",
+    pub providers: Vec<ProviderInfo> = Vec.new<ProviderInfo>(),
+    pub opencode_models: Vec<str> = Vec.new<str>(),
+    pub vault_input: str = "",
+    pub vault_cursor: u64 = 0,
+    pub vault_preview: str = "",
+    pub vault_check: str = "",
+    pub provider_sel: u64 = 0,
+    pub model_sel: u64 = 0,
+    pub model_offset: u64 = 0,
+    pub sources_sel: u64 = 0,
+    pub secret_sel: u64 = 0,
+    pub secret_editing: bool = false,
+    pub secret_buffer: str = "",
+    pub secret_cursor: u64 = 0,
+    pub secret_names: Vec<str> = Vec.new<str>(),
+    pub secret_labels: Vec<str> = Vec.new<str>(),
+    pub secret_env: Vec<bool> = Vec.new<bool>(),
+    pub secret_file: Vec<bool> = Vec.new<bool>(),
+    pub secret_error: str = "",
+    pub secret_note: str = "",
+    pub secret_note_ok: bool = true,
+    pub error: str = "",
+    pub cols: u16 = 80,
+    pub rows: u16 = 24,
+}
+
+pub fn SetupState.init(paths: Paths, cfg: Config, providers: Vec<ProviderInfo>, secrets: ApiSecrets, opencode_models: Vec<str>) -> SetupState needs { std.sys.Fs, std.sys.Env } {
+    let state = SetupState {
+        cfg: cfg.clone(),
+        config_path: paths.config_path.clone(),
+        config_display: collapse_home(paths.config_path),
+        secrets_path: paths.secrets_file.clone(),
+        secrets_display: collapse_home(paths.secrets_file),
+        providers: providers.clone(),
+        opencode_models: opencode_models.clone(),
+        vault_input: collapse_home(cfg.vault_root),
+    }
+    if state.cfg.llm_provider != "auto" && !state.cfg.llm_provider.is_empty() {
+        for i in 0..state.providers.len() {
+            if state.providers[i].id == state.cfg.llm_provider {
+                state.provider_sel = i + 1u64
+            }
+        }
+    }
+    state.vault_input = collapse_home(state.cfg.vault_root)
+    state.secret_names.push("GITHUB_TOKEN".clone())
+    state.secret_names.push("DAILY_DEV_TOKEN".clone())
+    state.secret_names.push("REDDIT_CLIENT_ID".clone())
+    state.secret_names.push("REDDIT_CLIENT_SECRET".clone())
+    state.secret_names.push("X_BEARER_TOKEN".clone())
+    state.secret_labels.push("GitHub token — optional: higher API limits".clone())
+    state.secret_labels.push("daily.dev token — required for the daily.dev feed".clone())
+    state.secret_labels.push("Reddit client id — required for Reddit".clone())
+    state.secret_labels.push("Reddit client secret — required for Reddit".clone())
+    state.secret_labels.push("X app-only Bearer token — opt-in paid X API".clone())
+    state.secret_env.push(!(std.sys.Env.var_non_empty("GITHUB_TOKEN") ?? "").trim().is_empty())
+    state.secret_env.push(!(std.sys.Env.var_non_empty("DAILY_DEV_TOKEN") ?? "").trim().is_empty())
+    state.secret_env.push(!(std.sys.Env.var_non_empty("REDDIT_CLIENT_ID") ?? "").trim().is_empty())
+    state.secret_env.push(!(std.sys.Env.var_non_empty("REDDIT_CLIENT_SECRET") ?? "").trim().is_empty())
+    state.secret_env.push(!(std.sys.Env.var_non_empty("X_BEARER_TOKEN") ?? "").trim().is_empty())
+    state.secret_file.push(!secrets.github_token.is_empty())
+    state.secret_file.push(!secrets.dailydev_token.is_empty())
+    state.secret_file.push(!secrets.reddit_id.is_empty())
+    state.secret_file.push(!secrets.reddit_secret.is_empty())
+    state.secret_file.push(!secrets.x_bearer_token.is_empty())
+    setup_sync_model_sel(mut state)
+    update_vault_status(mut state)
+    return state
+}
+
+// ---------------------------------------------------------------------------
+// State helpers (pure; unit-testable)
+// ---------------------------------------------------------------------------
+
+pub fn setup_step_label(step: SetupStep) -> str {
+    match step {
+        .Welcome => return "Welcome".clone(),
+        .Vault => return "Obsidian vault".clone(),
+        .Provider => return "AI provider".clone(),
+        .Model => return "OpenCode model".clone(),
+        .Sources => return "Feeds & sources".clone(),
+        .Secrets => return "API tokens".clone(),
+        .Review => return "Review".clone(),
+    }
+}
+
+pub fn setup_step_short(step: SetupStep) -> str {
+    match step {
+        .Welcome => return "Welcome".clone(),
+        .Vault => return "Vault".clone(),
+        .Provider => return "AI".clone(),
+        .Model => return "Model".clone(),
+        .Sources => return "Feeds".clone(),
+        .Secrets => return "Tokens".clone(),
+        .Review => return "Finish".clone(),
+    }
+}
+
+pub fn setup_provider_id(s: SetupState) -> str {
+    if s.provider_sel > 0u64 && s.provider_sel <= s.providers.len() {
+        return s.providers[s.provider_sel - 1u64].id.clone()
+    }
+    return "auto".clone()
+}
+
+pub fn setup_steps(s: SetupState) -> Vec<SetupStep> {
+    let out = Vec.with_capacity<SetupStep>(7u64)
+    out.push(SetupStep.Welcome)
+    out.push(SetupStep.Vault)
+    out.push(SetupStep.Provider)
+    if setup_provider_id(s) == "opencode" && s.opencode_models.len() > 0 {
+        out.push(SetupStep.Model)
+    }
+    out.push(SetupStep.Sources)
+    out.push(SetupStep.Secrets)
+    out.push(SetupStep.Review)
+    return out
+}
+
+pub fn setup_step_index(s: SetupState) -> u64 {
+    let steps = setup_steps(s)
+    for i in 0..steps.len() {
+        if steps[i] == s.step { return i }
+    }
+    return 0u64
+}
+
+pub fn setup_go_next(mut s: SetupState) {
+    let steps = setup_steps(s)
+    let cur = setup_step_index(s)
+    if cur + 1u64 < steps.len() {
+        s.step = steps[cur + 1u64]
+    }
+    if s.step == SetupStep.Model {
+        setup_ensure_model_visible(mut s)
+    }
+}
+
+pub fn setup_go_back(mut s: SetupState) {
+    let steps = setup_steps(s)
+    let cur = setup_step_index(s)
+    if cur > 0u64 {
+        s.step = steps[cur - 1u64]
+    }
+}
+
+pub fn setup_model_choice(s: SetupState) -> str {
+    if s.model_sel > 0u64 && s.model_sel <= s.opencode_models.len() {
+        return s.opencode_models[s.model_sel - 1u64].clone()
+    }
+    return "".clone()
+}
+
+pub fn setup_sync_model_sel(mut s: SetupState) {
+    let current = s.cfg.llm_models.lookup("opencode".clone()) ?? ""
+    s.model_sel = 0u64
+    if !current.is_empty() {
+        for i in 0..s.opencode_models.len() {
+            if s.opencode_models[i] == current {
+                s.model_sel = i + 1u64
+                break
+            }
+        }
+    }
+    setup_ensure_model_visible(mut s)
+}
+
+fn setup_modal_w(s: SetupState) -> u16 {
+    let cols = s.cols.to_u64()
+    if cols < MIN_TERM_COLS.to_u64() { return cols.to_u16() }
+    let w = if cols > 96u64 { 86u64 } else { cols - 4u64 }
+    return w.to_u16()
+}
+
+fn setup_modal_h(s: SetupState) -> u16 {
+    let rows = s.rows.to_u64()
+    let h = if rows > 32u64 { 32u64 } else if rows > 2u64 { rows - 2u64 } else { rows }
+    return h.to_u16()
+}
+
+fn setup_model_page(s: SetupState) -> u64 {
+    let h = setup_modal_h(s).to_u64()
+    if h > 18u64 { return h - 14u64 }
+    return 4u64
+}
+
+fn setup_ensure_model_visible(mut s: SetupState) {
+    let page = setup_model_page(s)
+    let total = 1u64 + s.opencode_models.len()
+    if s.model_sel >= total { s.model_sel = total - 1u64 }
+    if s.model_sel < s.model_offset { s.model_offset = s.model_sel }
+    if s.model_sel >= s.model_offset + page { s.model_offset = s.model_sel - page + 1u64 }
+    let maxoff = if total > page { total - page } else { 0u64 }
+    if s.model_offset > maxoff { s.model_offset = maxoff }
+}
+
+pub fn update_vault_status(mut s: SetupState) needs { std.sys.Fs, std.sys.Env } {
+    let raw = std.text.trim(s.vault_input)
+    s.vault_preview = "".clone()
+    s.vault_check = "".clone()
+    if raw.is_empty() {
+        s.vault_check = "path required".clone()
+        return
+    }
+    let expanded = expand_home(raw)
+    s.vault_preview = expanded.clone()
+    if !expanded.starts_with("/") {
+        s.vault_check = "path must start with / or ~/".clone()
+        return
+    }
+    let stat_ok = false
+    let is_dir = false
+    let is_file = false
+    try {
+        let st = std.sys.Fs.stat(expanded)?
+        stat_ok = true
+        if st.kind == .Dir { is_dir = true }
+        else if st.kind == .File { is_file = true }
+    } catch { _ => () }
+    if is_dir {
+        s.vault_check = "✓ directory found".clone()
+    } else if is_file {
+        s.vault_check = "that path is a file, not a directory".clone()
+    } else if stat_ok {
+        s.vault_check = "will be created on finish".clone()
+    } else {
+        s.vault_check = "not found yet — will be created on finish".clone()
+    }
+}
+
+fn trim_trailing_slashes(path: str) -> str {
+    let end = path.len()
+    while end > 1u64 && path.byte(end - 1u64) == '/' {
+        end -= 1u64
+    }
+    return path[0..end].clone()
+}
+
+pub fn source_enabled(s: SetupState, idx: u64) -> bool {
+    match idx {
+        0u64 => return s.cfg.hackernews,
+        1u64 => return s.cfg.devto,
+        2u64 => return s.cfg.github,
+        3u64 => return s.cfg.dailydev,
+        4u64 => return s.cfg.reddit,
+        5u64 => return s.cfg.rss,
+        _ => return s.cfg.x.enabled,
+    }
+}
+
+pub fn toggle_source(mut s: SetupState, idx: u64) {
+    match idx {
+        0u64 => s.cfg.hackernews = !s.cfg.hackernews,
+        1u64 => s.cfg.devto = !s.cfg.devto,
+        2u64 => s.cfg.github = !s.cfg.github,
+        3u64 => s.cfg.dailydev = !s.cfg.dailydev,
+        4u64 => s.cfg.reddit = !s.cfg.reddit,
+        5u64 => s.cfg.rss = !s.cfg.rss,
+        _ => s.cfg.x.enabled = !s.cfg.x.enabled,
+    }
+}
+
+pub fn source_label(idx: u64) -> str {
+    match idx {
+        0u64 => return "Hacker News".clone(),
+        1u64 => return "Dev.to".clone(),
+        2u64 => return "GitHub".clone(),
+        3u64 => return "daily.dev".clone(),
+        4u64 => return "Reddit".clone(),
+        5u64 => return "RSS / Atom".clone(),
+        _ => return "X (Twitter)".clone(),
+    }
+}
+
+pub fn source_desc(idx: u64) -> str {
+    match idx {
+        0u64 => return "front page + newest stories".clone(),
+        1u64 => return "developer posts".clone(),
+        2u64 => return "trending AI/LLM repositories".clone(),
+        3u64 => return "needs DAILY_DEV_TOKEN".clone(),
+        4u64 => return "needs Reddit OAuth credentials".clone(),
+        5u64 => return "Lobsters, Hugging Face, Simon Willison".clone(),
+        _ => return "opt-in paid API; needs X_BEARER_TOKEN + [x] targets".clone(),
+    }
+}
+
+fn source_id(idx: u64) -> str {
+    match idx {
+        0u64 => return "hackernews".clone(),
+        1u64 => return "devto".clone(),
+        2u64 => return "github".clone(),
+        3u64 => return "dailydev".clone(),
+        4u64 => return "reddit".clone(),
+        5u64 => return "rss".clone(),
+        _ => return "x".clone(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Line editing (used by vault path and masked secret inputs)
+// ---------------------------------------------------------------------------
+
+struct LineEdit {
+    pub text: str = "",
+    pub cursor: u64 = 0,
+    pub changed: bool = false,
+    pub submit: bool = false,
+    pub cancel: bool = false,
+}
+
+fn s_key(ev: terminal.Event, code: u32) -> bool {
+    if tui.matches_chord(tui.chord(code, 0), ev) { return true }
+    if code >= 0x20 && code < 0x7F && !((code >= 'a' && code <= 'z') || (code >= 'A' && code <= 'Z') || (code >= '0' && code <= '9')) {
+        if ev is terminal.Event.Key { code: ev_code, kind, .. } {
+            if kind != terminal.KEY_RELEASE && ev_code == code {
+                return true
+            }
+        }
+    }
+    return false
+}
+
+fn edit_line(text_in: str, cursor_in: u64, ev: terminal.Event, allow_spaces: bool) -> LineEdit {
+    let text = text_in.clone()
+    let cursor = if cursor_in > text.len() { text.len() } else { cursor_in }
+    let res = LineEdit { text: text.clone(), cursor }
+    let .Key { code, mods, kind, .. } = ev else {
+        return res
+    }
+    if kind == terminal.KEY_RELEASE { return res }
+    if s_key(ev, terminal.KEY_ENTER) {
+        res.submit = true
+        return res
+    }
+    if s_key(ev, terminal.KEY_ESCAPE) {
+        res.cancel = true
+        return res
+    }
+    if s_key(ev, terminal.KEY_LEFT) {
+        if res.cursor > 0u64 { res.cursor = std.text.prev_grapheme(res.text, res.cursor) }
+        return res
+    }
+    if s_key(ev, terminal.KEY_RIGHT) {
+        if res.cursor < res.text.len() {
+            let nx = std.text.next_grapheme(res.text, res.cursor)
+            res.cursor = if nx > res.text.len() { res.text.len() } else { nx }
+        }
+        return res
+    }
+    if s_key(ev, terminal.KEY_HOME) {
+        res.cursor = 0u64
+        return res
+    }
+    if s_key(ev, terminal.KEY_END) {
+        res.cursor = res.text.len()
+        return res
+    }
+    if s_key(ev, terminal.KEY_BACKSPACE) {
+        if res.cursor > 0u64 {
+            let prev = std.text.prev_grapheme(res.text, res.cursor)
+            let before = res.text[0..prev].clone()
+            let after = res.text[res.cursor..].clone()
+            res.text = "${before}${after}"
+            res.cursor = prev
+            res.changed = true
+        }
+        return res
+    }
+    if s_key(ev, terminal.KEY_DELETE) {
+        if res.cursor < res.text.len() {
+            let nx = std.text.next_grapheme(res.text, res.cursor)
+            let before = res.text[0..res.cursor].clone()
+            let after = res.text[nx..].clone()
+            res.text = "${before}${after}"
+            res.changed = true
+        }
+        return res
+    }
+    let m = mods & tui.engine.KEY_MOD_MASK
+    if m == terminal.MOD_CTRL {
+        if code == 21 || code == 117 || code == 85 {
+            res.text = "".clone()
+            res.cursor = 0u64
+            res.changed = true
+            return res
+        }
+        if code == 23 || code == 119 || code == 87 {
+            let pos = res.cursor
+            while pos > 0u64 {
+                let p = std.text.prev_grapheme(res.text, pos)
+                let b = res.text.byte(p)
+                if b != 0x20 && b != 0x09 { break }
+                pos = p
+            }
+            let word_start = pos
+            while word_start > 0u64 {
+                let p = std.text.prev_grapheme(res.text, word_start)
+                let b = res.text.byte(p)
+                if b == 0x20 || b == 0x09 { break }
+                word_start = p
+            }
+            let before = res.text[0..word_start].clone()
+            let after = res.text[res.cursor..].clone()
+            res.text = "${before}${after}"
+            res.cursor = word_start
+            res.changed = true
+            return res
+        }
+    }
+    let special = code >= 0xE000 && code <= 0xF8FF
+    let is_space = code == 0x20
+    if (m & (terminal.MOD_CTRL | terminal.MOD_ALT)) == 0 && code >= 0x20 && code != 0x7F && code != 0x1B && !special {
+        if !allow_spaces && is_space { return res }
+        let before = res.text[0..res.cursor].clone()
+        let after = res.text[res.cursor..].clone()
+        std.text.push_scalar(mut before, code)
+        res.cursor = before.len()
+        res.text = "${before}${after}"
+        res.changed = true
+    }
+    return res
+}
+
+// ---------------------------------------------------------------------------
+// Key handling
+// ---------------------------------------------------------------------------
+
+pub fn handle_setup_key(mut s: SetupState, ev: terminal.Event) -> tui.Action needs { std.sys.Fs, std.sys.Env } {
+    if ev is .Resize { return tui.Action.Redraw }
+    if ev is .Paste { return tui.Action.None }
+    if is_ctrl_c(ev) {
+        if s.secret_editing {
+            s.secret_editing = false
+            s.secret_buffer = "".clone()
+            s.secret_cursor = 0u64
+            return tui.Action.Redraw
+        }
+        if s.step == SetupStep.Welcome { return tui.Action.Quit }
+        return tui.Action.None
+    }
+    match s.step {
+        .Welcome => {
+            if s_key(ev, terminal.KEY_ENTER) {
+                s.error = "".clone()
+                setup_go_next(mut s)
+                return tui.Action.Redraw
+            }
+            if s_key(ev, terminal.KEY_ESCAPE) { return tui.Action.Quit }
+            return tui.Action.None
+        },
+        .Vault => {
+            if s_key(ev, terminal.KEY_ESCAPE) {
+                setup_go_back(mut s)
+                return tui.Action.Redraw
+            }
+            let r = edit_line(s.vault_input, s.vault_cursor, ev, true)
+            if r.cancel {
+                setup_go_back(mut s)
+                return tui.Action.Redraw
+            }
+            if r.submit {
+                let raw = std.text.trim(r.text)
+                if raw.is_empty() {
+                    s.error = "Vault path is required".clone()
+                    return tui.Action.Redraw
+                }
+                let expanded = expand_home(raw)
+                if !expanded.starts_with("/") {
+                    s.error = "Vault path must be absolute or start with ~/".clone()
+                    return tui.Action.Redraw
+                }
+                s.vault_input = raw.clone()
+                s.vault_cursor = raw.len()
+                s.error = "".clone()
+                update_vault_status(mut s)
+                s.cfg.vault_root = expanded
+                setup_go_next(mut s)
+                return tui.Action.Redraw
+            }
+            if r.changed {
+                s.vault_input = r.text
+                s.vault_cursor = r.cursor
+                s.error = "".clone()
+                update_vault_status(mut s)
+                return tui.Action.Redraw
+            }
+            return tui.Action.None
+        },
+        .Provider => {
+            if s_key(ev, terminal.KEY_ESCAPE) {
+                setup_go_back(mut s)
+                return tui.Action.Redraw
+            }
+            let total = 1u64 + s.providers.len()
+            if s_key(ev, 'j') || s_key(ev, terminal.KEY_DOWN) {
+                if s.provider_sel + 1u64 < total { s.provider_sel += 1u64 }
+                return tui.Action.Redraw
+            }
+            if s_key(ev, 'k') || s_key(ev, terminal.KEY_UP) {
+                if s.provider_sel > 0u64 { s.provider_sel -= 1u64 }
+                return tui.Action.Redraw
+            }
+            if s_key(ev, terminal.KEY_ENTER) {
+                s.cfg.llm_provider = setup_provider_id(s)
+                if s.cfg.llm_provider == "opencode" && s.opencode_models.len() > 0 {
+                    setup_sync_model_sel(mut s)
+                }
+                s.error = "".clone()
+                setup_go_next(mut s)
+                return tui.Action.Redraw
+            }
+            return tui.Action.None
+        },
+        .Model => {
+            if s_key(ev, terminal.KEY_ESCAPE) {
+                setup_go_back(mut s)
+                return tui.Action.Redraw
+            }
+            let total = 1u64 + s.opencode_models.len()
+            if s_key(ev, 'j') || s_key(ev, terminal.KEY_DOWN) {
+                if s.model_sel + 1u64 < total { s.model_sel += 1u64 }
+                setup_ensure_model_visible(mut s)
+                return tui.Action.Redraw
+            }
+            if s_key(ev, 'k') || s_key(ev, terminal.KEY_UP) {
+                if s.model_sel > 0u64 { s.model_sel -= 1u64 }
+                setup_ensure_model_visible(mut s)
+                return tui.Action.Redraw
+            }
+            if s_key(ev, 'g') || s_key(ev, terminal.KEY_HOME) {
+                s.model_sel = 0u64
+                setup_ensure_model_visible(mut s)
+                return tui.Action.Redraw
+            }
+            if s_key(ev, 'G') || s_key(ev, terminal.KEY_END) {
+                s.model_sel = total - 1u64
+                setup_ensure_model_visible(mut s)
+                return tui.Action.Redraw
+            }
+            if s_key(ev, terminal.KEY_PAGE_DOWN) || s_key(ev, ' ') {
+                let page = setup_model_page(s)
+                if s.model_sel + page < total { s.model_sel += page } else { s.model_sel = total - 1u64 }
+                setup_ensure_model_visible(mut s)
+                return tui.Action.Redraw
+            }
+            if s_key(ev, terminal.KEY_PAGE_UP) {
+                let page = setup_model_page(s)
+                if s.model_sel > page { s.model_sel -= page } else { s.model_sel = 0u64 }
+                setup_ensure_model_visible(mut s)
+                return tui.Action.Redraw
+            }
+            if s_key(ev, terminal.KEY_ENTER) {
+                let choice = setup_model_choice(s)
+                s.cfg.llm_models.insert("opencode".clone(), choice.clone())
+                setup_go_next(mut s)
+                return tui.Action.Redraw
+            }
+            return tui.Action.None
+        },
+        .Sources => {
+            if s_key(ev, terminal.KEY_ESCAPE) {
+                setup_go_back(mut s)
+                return tui.Action.Redraw
+            }
+            if s_key(ev, 'j') || s_key(ev, terminal.KEY_DOWN) {
+                if s.sources_sel + 1u64 < 7u64 { s.sources_sel += 1u64 }
+                return tui.Action.Redraw
+            }
+            if s_key(ev, 'k') || s_key(ev, terminal.KEY_UP) {
+                if s.sources_sel > 0u64 { s.sources_sel -= 1u64 }
+                return tui.Action.Redraw
+            }
+            if s_key(ev, ' ') {
+                toggle_source(mut s, s.sources_sel)
+                return tui.Action.Redraw
+            }
+            if s_key(ev, terminal.KEY_ENTER) {
+                setup_go_next(mut s)
+                return tui.Action.Redraw
+            }
+            return tui.Action.None
+        },
+        .Secrets => {
+            if s.secret_editing {
+                let r = edit_line(s.secret_buffer, s.secret_cursor, ev, false)
+                if r.cancel {
+                    s.secret_editing = false
+                    s.secret_buffer = "".clone()
+                    s.secret_cursor = 0u64
+                    return tui.Action.Redraw
+                }
+                if r.submit {
+                    save_selected_secret(mut s)
+                    return tui.Action.Redraw
+                }
+                if r.changed {
+                    s.secret_buffer = r.text
+                    s.secret_cursor = r.cursor
+                    return tui.Action.Redraw
+                }
+                return tui.Action.None
+            }
+            if s_key(ev, terminal.KEY_ESCAPE) {
+                setup_go_back(mut s)
+                return tui.Action.Redraw
+            }
+            if s_key(ev, 'j') || s_key(ev, terminal.KEY_DOWN) {
+                if s.secret_sel < s.secret_names.len() { s.secret_sel += 1u64 }
+                return tui.Action.Redraw
+            }
+            if s_key(ev, 'k') || s_key(ev, terminal.KEY_UP) {
+                if s.secret_sel > 0u64 { s.secret_sel -= 1u64 }
+                return tui.Action.Redraw
+            }
+            if s_key(ev, terminal.KEY_ENTER) {
+                if s.secret_sel >= s.secret_names.len() {
+                    setup_go_next(mut s)
+                    return tui.Action.Redraw
+                }
+                s.secret_editing = true
+                s.secret_buffer = "".clone()
+                s.secret_cursor = 0u64
+                s.secret_error = "".clone()
+                s.secret_note = "".clone()
+                return tui.Action.Redraw
+            }
+            return tui.Action.None
+        },
+        .Review => {
+            if s_key(ev, terminal.KEY_ESCAPE) {
+                setup_go_back(mut s)
+                return tui.Action.Redraw
+            }
+            if s_key(ev, terminal.KEY_ENTER) {
+                if finish_setup(mut s) {
+                    return tui.Action.Quit
+                }
+                return tui.Action.Redraw
+            }
+            return tui.Action.None
+        },
+    }
+}
+
+fn save_selected_secret(mut s: SetupState) needs { std.sys.Fs } {
+    if s.secret_sel >= s.secret_names.len() { return }
+    let idx = s.secret_sel
+    let name = s.secret_names[idx].clone()
+    let value = s.secret_buffer.clone()
+    let had_value = !value.trim().is_empty()
+    let res = persist_secret(s.secrets_path.clone(), name.clone(), value)
+    s.secret_editing = false
+    s.secret_buffer = "".clone()
+    s.secret_cursor = 0u64
+    match res {
+        .Ok(_) => {
+            s.secret_file[idx] = had_value
+            s.secret_error = "".clone()
+            s.secret_note = if had_value { "Saved ${name} to private secrets file".clone() } else { "Cleared ${name} from secrets file".clone() }
+            s.secret_note_ok = true
+        },
+        .Err(e) => {
+            s.secret_error = e.message.clone()
+            s.secret_note = "".clone()
+        },
+    }
+}
+
+pub fn finish_setup(mut s: SetupState) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let raw = std.text.trim(s.vault_input)
+    if raw.is_empty() {
+        s.error = "Vault path is required".clone()
+        return false
+    }
+    let expanded = expand_home(raw)
+    if !expanded.starts_with("/") {
+        s.error = "Vault path must be absolute or start with ~/".clone()
+        return false
+    }
+    let root = trim_trailing_slashes(expanded)
+    let is_file = false
+    try {
+        let st = std.sys.Fs.stat(root)?
+        if st.kind == .File { is_file = true }
+    } catch { _ => () }
+    if is_file {
+        s.error = "Vault path is a file, not a directory: ${root}".clone()
+        return false
+    }
+    let made_root = try { std.sys.Fs.make_dir_all(root)?; true } catch { _ => false }
+    if !made_root {
+        s.error = "Cannot create vault directory: ${root}".clone()
+        return false
+    }
+    match validate_notes_dir(s.cfg.notes_dir.clone()) {
+        .Ok(_) => (),
+        .Err(e) => {
+            s.error = ConfigError.describe(e)
+            return false
+        },
+    }
+    let notes_path = "${root}/${s.cfg.notes_dir}"
+    let made_notes = try { std.sys.Fs.make_dir_all(notes_path)?; true } catch { _ => false }
+    if !made_notes {
+        s.error = "Cannot create notes folder: ${notes_path}".clone()
+        return false
+    }
+    s.cfg.vault_root = root.clone()
+    s.cfg.llm_provider = setup_provider_id(s)
+    match persist_setup_config(s.config_path.clone(), s.cfg.clone()) {
+        .Ok(_) => {
+            s.error = "".clone()
+            return true
+        },
+        .Err(e) => {
+            s.error = ConfigError.describe(e)
+            return false
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Drawing
+// ---------------------------------------------------------------------------
+
+fn setup_key_style(th: tui.Theme) -> tui.Style {
+    return tui.Style { foreground: th.accent.foreground, attributes: th.accent.attributes, bold: true }
+}
+
+fn draw_hint_pairs(mut v: tui.View<SetupMsg>, keys: Vec<str>, descs: Vec<str>) {
+    let th = v.theme()
+    let key_style = setup_key_style(th)
+    let quiet_style = tui.Style { foreground: th.quiet.foreground, attributes: th.quiet.attributes }
+    let faint_style = tui.Style { foreground: th.faint.foreground, attributes: th.faint.attributes, dim: true }
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        for i in 0..keys.len() {
+            if i > 0u64 { v.span(" · ".clone(), faint_style) }
+            v.span(keys[i].clone(), key_style)
+            v.span(" ${descs[i]}", quiet_style)
+        }
+    }
+}
+
+fn draw_setup_input(mut v: tui.View<SetupMsg>, text: str, cursor: u64, placeholder: str, masked: bool) {
+    let th = v.theme()
+    let cursor_style = tui.Style { foreground: th.base, background: th.accent.foreground, bold: true }
+    let text_style = tui.Style { foreground: th.title.foreground, attributes: th.title.attributes }
+    let ph_style = tui.Style { foreground: th.faint.foreground, attributes: th.faint.attributes, dim: true }
+    let cur = if cursor > text.len() { text.len() } else { cursor }
+    let display_before = if masked { mask_text(text[0..cur].clone()) } else { text[0..cur].clone() }
+    let has_char = cur < text.len()
+    let next = if has_char { std.text.next_grapheme(text, cur) } else { cur }
+    let current_char = if has_char { if masked { "•".clone() } else { text[cur..next].clone() } } else { "▌".clone() }
+    let after_raw = if has_char { text[next..].clone() } else { "".clone() }
+    let display_after = if masked { mask_text(after_raw) } else { after_raw }
+    v.row(tui.Box { width: .Fill, height: .fixed(1), padding: .x(1), background: th.sunken }) { v =>
+        v.rich(width: .Fill, height: .fixed(1), cut: .Right, background: th.sunken) { v =>
+            if text.is_empty() {
+                v.span("▌", cursor_style)
+                if !placeholder.is_empty() {
+                    v.span(placeholder.clone(), ph_style)
+                }
+            } else {
+                if !display_before.is_empty() { v.span(display_before.clone(), text_style) }
+                v.span(current_char.clone(), cursor_style)
+                if !display_after.is_empty() { v.span(display_after.clone(), text_style) }
+            }
+        }
+    }
+}
+
+fn mask_text(s: str) -> str {
+    let out = ""
+    let i = 0u64
+    while i < s.len() {
+        let nx = std.text.next_grapheme(s, i)
+        if nx <= i { break }
+        out.push("•".clone())
+        i = nx
+    }
+    return out
+}
+
+fn draw_setup_progress(s: SetupState, mut v: tui.View<SetupMsg>) {
+    let th = v.theme()
+    let steps = setup_steps(s)
+    let cur = setup_step_index(s)
+    let done_style = tui.Style { foreground: th.ok.foreground, attributes: th.ok.attributes }
+    let cur_style = tui.Style { foreground: th.accent.foreground, attributes: th.accent.attributes, bold: true }
+    let future_style = tui.Style { foreground: th.faint.foreground, attributes: th.faint.attributes, dim: true }
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        for i in 0..steps.len() {
+            if i > 0u64 { v.span(" › ".clone(), future_style) }
+            let label = setup_step_short(steps[i])
+            let span = "${i + 1u64} ${label}"
+            if i < cur {
+                v.span(span, done_style)
+            } else if i == cur {
+                v.span(span, cur_style)
+            } else {
+                v.span(span, future_style)
+            }
+        }
+    }
+}
+
+fn draw_step_welcome(s: SetupState, mut v: tui.View<SetupMsg>) {
+    let th = v.theme()
+    let title_style = tui.Style { foreground: th.title.foreground, attributes: th.title.attributes, bold: true }
+    let text_style = tui.Style { foreground: th.text.foreground, attributes: th.text.attributes }
+    let quiet_style = tui.Style { foreground: th.quiet.foreground, attributes: th.quiet.attributes }
+    let accent_style = setup_key_style(th)
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span("Welcome to bloodnews", title_style)
+    }
+    v.spacer(.Fill, .fixed(1))
+    v.text("A calm terminal home for tech, AI, local-AI and coding news — plus the discussions around them.", wrap: true, foreground: th.text.foreground)
+    v.spacer(.Fill, .fixed(1))
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span("This setup takes about a minute:", accent_style)
+    }
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span("  1  ", accent_style)
+        v.span("Obsidian vault", text_style)
+        v.span(" — where S exports notes", quiet_style)
+    }
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span("  2  ", accent_style)
+        v.span("AI provider & model", text_style)
+        v.span(" — for a summary and B brief", quiet_style)
+    }
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span("  3  ", accent_style)
+        v.span("Feeds & sources", text_style)
+        v.span(" — pick what to follow", quiet_style)
+    }
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span("  4  ", accent_style)
+        v.span("API tokens", text_style)
+        v.span(" — optional, stored privately", quiet_style)
+    }
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span("  5  ", accent_style)
+        v.span("Review", text_style)
+        v.span(" — save and launch", quiet_style)
+    }
+    v.spacer(.Fill, .fixed(1))
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span("No secrets in config.toml — tokens live in a private 0600 file or env vars.", quiet_style)
+    }
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span("All of this can be changed later: config.toml, AI accounts (c), API tokens in Accounts.", quiet_style)
+    }
+    v.spacer(.Fill, .fixed(1))
+    let keys = Vec.new<str>()
+    keys.push("Enter".clone())
+    keys.push("Esc".clone())
+    let descs = Vec.new<str>()
+    descs.push("begin setup".clone())
+    descs.push("skip and use defaults".clone())
+    draw_hint_pairs(mut v, keys, descs)
+}
+
+fn draw_step_vault(s: SetupState, mut v: tui.View<SetupMsg>) {
+    let th = v.theme()
+    let title_style = tui.Style { foreground: th.title.foreground, attributes: th.title.attributes, bold: true }
+    let quiet_style = tui.Style { foreground: th.quiet.foreground, attributes: th.quiet.attributes }
+    let text_style = tui.Style { foreground: th.text.foreground, attributes: th.text.attributes }
+    let ok_style = tui.Style { foreground: th.ok.foreground, attributes: th.ok.attributes }
+    let warn_style = tui.Style { foreground: th.warn.foreground, attributes: th.warn.attributes }
+    let danger_style = tui.Style { foreground: th.danger.foreground, attributes: th.danger.attributes }
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span("Obsidian vault", title_style)
+    }
+    v.text("Type the folder path for your vault. S exports notes there, one key, no modal.", foreground: th.quiet.foreground, cut: .Right)
+    v.spacer(.Fill, .fixed(1))
+    draw_setup_input(mut v, s.vault_input, s.vault_cursor, "~/path/to/obsidian-vault", false)
+    v.spacer(.Fill, .fixed(1))
+    if !s.vault_check.is_empty() {
+        let check_style = if s.vault_check.starts_with("✓") { ok_style } else { warn_style }
+        v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+            v.span("Status: ", quiet_style)
+            v.span(s.vault_check.clone(), check_style)
+        }
+    }
+    if !s.vault_preview.is_empty() {
+        v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+            v.span("Expanded: ", quiet_style)
+            v.span(s.vault_preview.clone(), text_style)
+        }
+        v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+            v.span("Notes folder: ", quiet_style)
+            v.span("${s.vault_preview}/${s.cfg.notes_dir}", text_style)
+        }
+    }
+    if !s.error.is_empty() {
+        v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+            v.span(s.error.clone(), danger_style)
+        }
+    }
+    v.spacer(.Fill, .fixed(1))
+    let keys = Vec.new<str>()
+    keys.push("Enter".clone())
+    keys.push("←/→ Home/End".clone())
+    keys.push("Backspace".clone())
+    keys.push("Esc".clone())
+    let descs = Vec.new<str>()
+    descs.push("next".clone())
+    descs.push("move cursor".clone())
+    descs.push("delete".clone())
+    descs.push("back".clone())
+    draw_hint_pairs(mut v, keys, descs)
+}
+
+fn draw_step_provider(s: SetupState, mut v: tui.View<SetupMsg>) {
+    let th = v.theme()
+    let title_style = tui.Style { foreground: th.title.foreground, attributes: th.title.attributes, bold: true }
+    let quiet_style = tui.Style { foreground: th.quiet.foreground, attributes: th.quiet.attributes }
+    let text_style = tui.Style { foreground: th.text.foreground, attributes: th.text.attributes }
+    let accent_style = setup_key_style(th)
+    let ok_style = tui.Style { foreground: th.ok.foreground, attributes: th.ok.attributes }
+    let warn_style = tui.Style { foreground: th.warn.foreground, attributes: th.warn.attributes }
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span("AI provider", title_style)
+    }
+    v.text("Used for a summaries and B daily briefs. Nothing runs until you press a or B.", foreground: th.quiet.foreground, cut: .Right)
+    v.spacer(.Fill, .fixed(1))
+    let first = first_available(s.providers.clone(), default_llm_order())
+    let auto_desc = if first.is_empty() { "none installed".clone() } else { "first available: ${provider_label(first)}".clone() }
+    let row0_bg = if s.provider_sel == 0u64 { th.selected } else { tui.Color.default() }
+    let row0_label_style = if s.provider_sel == 0u64 { accent_style } else { tui.Style { foreground: th.title.foreground, attributes: th.title.attributes, bold: true } }
+    v.row(tui.Box { width: .Fill, height: .fixed(1), background: row0_bg }) { v =>
+        v.rich(width: .Fill, height: .fixed(1), cut: .Right, background: row0_bg) { v =>
+            if s.provider_sel == 0u64 { v.span("▍ ", accent_style) } else { v.span("  ", quiet_style) }
+            v.span("Auto", row0_label_style)
+            v.span("  ${auto_desc}", if first.is_empty() { warn_style } else { quiet_style })
+        }
+    }
+    for i in 0..s.providers.len() {
+        let p = s.providers[i]
+        let sel = s.provider_sel == i + 1u64
+        let bg = if sel { th.selected } else { tui.Color.default() }
+        let label_style = if sel { accent_style } else { tui.Style { foreground: th.title.foreground, attributes: th.title.attributes, bold: true } }
+        let state_txt = if p.available { "ready" } else { "not installed" }
+        let state_style = if p.available { ok_style } else { warn_style }
+        v.row(tui.Box { width: .Fill, height: .fixed(1), background: bg }) { v =>
+            v.rich(width: .Fill, height: .fixed(1), cut: .Right, background: bg) { v =>
+                if sel { v.span("▍ ", accent_style) } else { v.span("  ", quiet_style) }
+                v.span("${p.label} (${p.id})", label_style)
+                v.span("  — ", quiet_style)
+                v.span(state_txt, state_style)
+            }
+        }
+    }
+    v.spacer(.Fill, .fixed(1))
+    let chosen = setup_provider_id(s)
+    if chosen == "auto" {
+        v.text("Auto picks the first installed CLI in the order claude, gemini, opencode, openai.", foreground: th.quiet.foreground, cut: .Right)
+    } else if provider_available(s.providers.clone(), chosen.clone()) {
+        v.text("${provider_label(chosen.clone())} is installed. You can switch providers anytime in AI accounts (c).", foreground: th.quiet.foreground, cut: .Right)
+    } else {
+        v.text("${provider_label(chosen.clone())} is not installed yet — choose another, or install it and select it later.", foreground: th.warn.foreground, cut: .Right)
+    }
+    v.spacer(.Fill, .fixed(1))
+    let keys = Vec.new<str>()
+    keys.push("j/k".clone())
+    keys.push("Enter".clone())
+    keys.push("Esc".clone())
+    let descs = Vec.new<str>()
+    descs.push("choose".clone())
+    descs.push("next".clone())
+    descs.push("back".clone())
+    draw_hint_pairs(mut v, keys, descs)
+}
+
+fn draw_step_model(mut s: SetupState, mut v: tui.View<SetupMsg>) {
+    let th = v.theme()
+    let title_style = tui.Style { foreground: th.title.foreground, attributes: th.title.attributes, bold: true }
+    let quiet_style = tui.Style { foreground: th.quiet.foreground, attributes: th.quiet.attributes }
+    let text_style = tui.Style { foreground: th.text.foreground, attributes: th.text.attributes }
+    let accent_style = setup_key_style(th)
+    setup_ensure_model_visible(mut s)
+    let page = setup_model_page(s)
+    let total = 1u64 + s.opencode_models.len()
+    let off = s.model_offset
+    let end = if off + page > total { total } else { off + page }
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span("OpenCode model", title_style)
+    }
+    v.text("Choose the model used for summaries and briefs; saved as llm.models.opencode.", foreground: th.quiet.foreground, cut: .Right)
+    v.spacer(.Fill, .fixed(1))
+    let i = off
+    while i < end {
+        let sel = i == s.model_sel
+        let bg = if sel { th.selected } else { tui.Color.default() }
+        let label = if i == 0u64 { "(CLI default model)".clone() } else { s.opencode_models[i - 1u64].clone() }
+        let desc = if i == 0u64 { "  uses OpenCode's active default" } else { "" }
+        let label_style = if sel { accent_style } else { text_style }
+        v.row(tui.Box { width: .Fill, height: .fixed(1), background: bg }) { v =>
+            v.rich(width: .Fill, height: .fixed(1), cut: .Right, background: bg) { v =>
+                if sel { v.span("▍ ", accent_style) } else { v.span("  ", quiet_style) }
+                v.span(label.clone(), label_style)
+                if !desc.is_empty() { v.span(desc.clone(), quiet_style) }
+            }
+        }
+        i += 1u64
+    }
+    if total > page {
+        let first = off + 1u64
+        let last = end
+        v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+            v.span("showing ${first}-${last} of ${total} · j/k scroll", quiet_style)
+        }
+    }
+    v.spacer(.Fill, .fixed(1))
+    let keys = Vec.new<str>()
+    keys.push("j/k".clone())
+    keys.push("Enter".clone())
+    keys.push("Esc".clone())
+    let descs = Vec.new<str>()
+    descs.push("choose".clone())
+    descs.push("next".clone())
+    descs.push("back".clone())
+    draw_hint_pairs(mut v, keys, descs)
+}
+
+fn draw_step_sources(s: SetupState, mut v: tui.View<SetupMsg>) {
+    let th = v.theme()
+    let title_style = tui.Style { foreground: th.title.foreground, attributes: th.title.attributes, bold: true }
+    let quiet_style = tui.Style { foreground: th.quiet.foreground, attributes: th.quiet.attributes }
+    let text_style = tui.Style { foreground: th.text.foreground, attributes: th.text.attributes }
+    let accent_style = setup_key_style(th)
+    let ok_style = tui.Style { foreground: th.ok.foreground, attributes: th.ok.attributes }
+    let faint_style = tui.Style { foreground: th.faint.foreground, attributes: th.faint.attributes, dim: true }
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span("Feeds & sources", title_style)
+    }
+    v.text("Space toggles a source. Disabled sources are skipped on refresh.", foreground: th.quiet.foreground, cut: .Right)
+    v.spacer(.Fill, .fixed(1))
+    for idx in 0..7u64 {
+        let sel = idx == s.sources_sel
+        let enabled = source_enabled(s, idx)
+        let bg = if sel { th.selected } else { tui.Color.default() }
+        let label_style = if sel { accent_style } else { text_style }
+        v.row(tui.Box { width: .Fill, height: .fixed(1), background: bg }) { v =>
+            v.rich(width: .Fill, height: .fixed(1), cut: .Right, background: bg) { v =>
+                if sel { v.span("▍ ", accent_style) } else { v.span("  ", quiet_style) }
+                if enabled { v.span("[x] ", ok_style) } else { v.span("[ ] ", faint_style) }
+                v.span(source_label(idx), label_style)
+                v.span("  — ", quiet_style)
+                v.span(source_desc(idx), quiet_style)
+            }
+        }
+    }
+    v.spacer(.Fill, .fixed(1))
+    let keys = Vec.new<str>()
+    keys.push("j/k".clone())
+    keys.push("Space".clone())
+    keys.push("Enter".clone())
+    keys.push("Esc".clone())
+    let descs = Vec.new<str>()
+    descs.push("choose".clone())
+    descs.push("toggle".clone())
+    descs.push("next".clone())
+    descs.push("back".clone())
+    draw_hint_pairs(mut v, keys, descs)
+}
+
+fn draw_step_secrets(s: SetupState, mut v: tui.View<SetupMsg>) {
+    let th = v.theme()
+    let title_style = tui.Style { foreground: th.title.foreground, attributes: th.title.attributes, bold: true }
+    let quiet_style = tui.Style { foreground: th.quiet.foreground, attributes: th.quiet.attributes }
+    let text_style = tui.Style { foreground: th.text.foreground, attributes: th.text.attributes }
+    let accent_style = setup_key_style(th)
+    let ok_style = tui.Style { foreground: th.ok.foreground, attributes: th.ok.attributes }
+    let warn_style = tui.Style { foreground: th.warn.foreground, attributes: th.warn.attributes }
+    let danger_style = tui.Style { foreground: th.danger.foreground, attributes: th.danger.attributes }
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span("API tokens (optional)", title_style)
+    }
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span("Private file (0600); env vars override. Values are hidden and never shown.".clone(), quiet_style)
+    }
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span("File: ", quiet_style)
+        v.span(s.secrets_display.clone(), text_style)
+    }
+    v.spacer(.Fill, .fixed(1))
+    for idx in 0..s.secret_names.len() {
+        let sel = idx == s.secret_sel && !s.secret_editing
+        let bg = if idx == s.secret_sel { th.selected } else { tui.Color.default() }
+        let env_set = s.secret_env[idx]
+        let file_set = s.secret_file[idx]
+        let state_txt = if env_set { "env" } else if file_set { "saved" } else { "not set" }
+        let state_style = if env_set || file_set { ok_style } else { warn_style }
+        let label_style = if sel { accent_style } else { text_style }
+        v.row(tui.Box { width: .Fill, height: .fixed(1), background: bg }) { v =>
+            v.rich(width: .Fill, height: .fixed(1), cut: .Right, background: bg) { v =>
+                if idx == s.secret_sel { v.span("▍ ", accent_style) } else { v.span("  ", quiet_style) }
+                v.span(s.secret_names[idx].clone(), label_style)
+                v.span("  [${state_txt}]", state_style)
+            }
+        }
+    }
+    let continue_sel = s.secret_sel >= s.secret_names.len()
+    let c_bg = if continue_sel && !s.secret_editing { th.selected } else { tui.Color.default() }
+    v.row(tui.Box { width: .Fill, height: .fixed(1), background: c_bg }) { v =>
+        v.rich(width: .Fill, height: .fixed(1), cut: .Right, background: c_bg) { v =>
+            if continue_sel { v.span("▍ ", accent_style) } else { v.span("  ", quiet_style) }
+            v.span("Continue to review →", if continue_sel { accent_style } else { text_style })
+        }
+    }
+    v.spacer(.Fill, .fixed(1))
+    let show_idx = if s.secret_sel < s.secret_names.len() { s.secret_sel } else { 0u64 }
+    if s.secret_editing {
+        v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+            v.span("Editing ${s.secret_names[show_idx]} — value hidden, type and press Enter", accent_style)
+        }
+        draw_setup_input(mut v, s.secret_buffer, s.secret_cursor, "token value (empty + Enter clears)", true)
+        let keys = Vec.new<str>()
+        keys.push("Enter".clone())
+        keys.push("Esc".clone())
+        let descs = Vec.new<str>()
+        descs.push("save token".clone())
+        descs.push("cancel".clone())
+        draw_hint_pairs(mut v, keys, descs)
+    } else {
+        if s.secret_sel < s.secret_labels.len() {
+            v.text(s.secret_labels[s.secret_sel].clone(), foreground: th.text.foreground, cut: .Right)
+        } else {
+            v.text("Review your choices and save to launch bloodnews.", foreground: th.quiet.foreground, cut: .Right)
+        }
+        if !s.secret_note.is_empty() {
+            let style = if s.secret_note_ok { ok_style } else { danger_style }
+            v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+                v.span(s.secret_note.clone(), style)
+            }
+        }
+        if !s.secret_error.is_empty() {
+            v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+                v.span(s.secret_error.clone(), danger_style)
+            }
+        }
+        let keys = Vec.new<str>()
+        keys.push("j/k".clone())
+        keys.push("Enter".clone())
+        keys.push("Esc".clone())
+        let descs = Vec.new<str>()
+        descs.push("choose".clone())
+        descs.push("edit token / continue".clone())
+        descs.push("back".clone())
+        draw_hint_pairs(mut v, keys, descs)
+    }
+}
+
+pub fn source_summary(s: SetupState) -> str {
+    let names = Vec.new<str>()
+    for idx in 0..7u64 {
+        if source_enabled(s, idx) { names.push(source_label(idx)) }
+    }
+    if names.is_empty() { return "none".clone() }
+    return std.text.join(names, ", ")
+}
+
+fn token_state_word(s: SetupState, i: u64) -> str {
+    if s.secret_env[i] { return "env".clone() }
+    if s.secret_file[i] { return "saved".clone() }
+    return "unset".clone()
+}
+
+pub fn token_summary(s: SetupState) -> str {
+    let github = token_state_word(s, 0u64)
+    let daily = token_state_word(s, 1u64)
+    let reddit_ready = (s.secret_env[2] || s.secret_file[2]) && (s.secret_env[3] || s.secret_file[3])
+    let reddit = if reddit_ready { "ready".clone() } else { "unset".clone() }
+    let x = token_state_word(s, 4u64)
+    return "GitHub ${github} · daily.dev ${daily} · Reddit ${reddit} · X ${x}"
+}
+
+fn draw_step_review(s: SetupState, mut v: tui.View<SetupMsg>) {
+    let th = v.theme()
+    let title_style = tui.Style { foreground: th.title.foreground, attributes: th.title.attributes, bold: true }
+    let quiet_style = tui.Style { foreground: th.quiet.foreground, attributes: th.quiet.attributes }
+    let text_style = tui.Style { foreground: th.text.foreground, attributes: th.text.attributes }
+    let accent_style = setup_key_style(th)
+    let danger_style = tui.Style { foreground: th.danger.foreground, attributes: th.danger.attributes }
+    let ok_style = tui.Style { foreground: th.ok.foreground, attributes: th.ok.attributes }
+    let warn_style = tui.Style { foreground: th.warn.foreground, attributes: th.warn.attributes }
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span("Review & finish", title_style)
+    }
+    v.spacer(.Fill, .fixed(1))
+    let vault_line = if !s.vault_preview.is_empty() { s.vault_preview.clone() } else { s.vault_input.clone() }
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span("Obsidian vault   ", quiet_style)
+        v.span(vault_line.clone(), text_style)
+    }
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span("Notes folder     ", quiet_style)
+        v.span(s.cfg.notes_dir.clone(), text_style)
+        v.span("  (created inside the vault if missing)", quiet_style)
+    }
+    let chosen = setup_provider_id(s)
+    let provider_txt = if chosen == "auto" {
+        let first = first_available(s.providers.clone(), default_llm_order())
+        if first.is_empty() { "Auto (no AI CLI installed yet)".clone() } else { "Auto → ${provider_label(first)}".clone() }
+    } else if provider_available(s.providers.clone(), chosen.clone()) {
+        "${provider_label(chosen.clone())} (${chosen})".clone()
+    } else {
+        "${provider_label(chosen.clone())} (${chosen}) — not installed".clone()
+    }
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span("AI provider      ", quiet_style)
+        let style = if chosen != "auto" && !provider_available(s.providers.clone(), chosen.clone()) { warn_style } else { text_style }
+        v.span(provider_txt.clone(), style)
+    }
+    if chosen == "opencode" && s.opencode_models.len() > 0 {
+        let model = setup_model_choice(s)
+        let model_txt = if model.is_empty() { "(CLI default model)".clone() } else { model.clone() }
+        v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+            v.span("OpenCode model   ", quiet_style)
+            v.span(model_txt.clone(), text_style)
+        }
+    }
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span("Sources          ", quiet_style)
+        v.span(source_summary(s), text_style)
+    }
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span("Tokens           ", quiet_style)
+        v.span(token_summary(s), text_style)
+    }
+    v.spacer(.Fill, .fixed(1))
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span("Settings are saved to ", quiet_style)
+        v.span(s.config_display.clone(), text_style)
+    }
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        v.span("Press ", quiet_style)
+        v.span("Enter", accent_style)
+        v.span(" to save and launch bloodnews.", quiet_style)
+    }
+    v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+        if chosen == "auto" && first_available(s.providers.clone(), default_llm_order()).is_empty() {
+            v.span("No AI CLI detected — you can still browse news and install one later.", warn_style)
+        } else {
+            v.span("All set — you can change any of this later.", ok_style)
+        }
+    }
+    if !s.error.is_empty() {
+        v.rich(width: .Fill, height: .fixed(1), cut: .Right) { v =>
+            v.span(s.error.clone(), danger_style)
+        }
+    }
+    v.spacer(.Fill, .fixed(1))
+    let keys = Vec.new<str>()
+    keys.push("Enter".clone())
+    keys.push("Esc".clone())
+    let descs = Vec.new<str>()
+    descs.push("save & launch".clone())
+    descs.push("back".clone())
+    draw_hint_pairs(mut v, keys, descs)
+}
+
+pub fn draw_setup(mut s: SetupState, mut v: tui.View<SetupMsg>) {
+    let vw = v.width()
+    let vh = v.height()
+    s.cols = vw
+    s.rows = vh
+    if vw < MIN_TERM_COLS || vh < MIN_TERM_ROWS {
+        v.col_keyed("setup-small", width: .Fill, height: .Fill, align: .Center, justify: .Center) { v =>
+            v.text("Terminal too small (need 60x16)", foreground: v.theme().warn.foreground, bold: true)
+        }
+        return
+    }
+    let th = v.theme()
+    v.col_keyed("setup-root", width: .Fill, height: .Fill, background: th.base) { v =>
+        let idx = setup_step_index(s)
+        let total = setup_steps(s).len()
+        let title = "bloodnews setup · ${idx + 1u64} of ${total} · ${setup_step_label(s.step)}"
+        let w = setup_modal_w(s)
+        let h = setup_modal_h(s)
+        tui.kit.modal(mut v, "setup-modal", title, width: .fixed(w), height: .fixed(h), backdrop_alpha: 110u8) { v =>
+            draw_setup_progress(s, mut v)
+            v.spacer(.Fill, .fixed(1))
+            match s.step {
+                .Welcome => draw_step_welcome(s, mut v),
+                .Vault => draw_step_vault(s, mut v),
+                .Provider => draw_step_provider(s, mut v),
+                .Model => draw_step_model(mut s, mut v),
+                .Sources => draw_step_sources(s, mut v),
+                .Secrets => draw_step_secrets(s, mut v),
+                .Review => draw_step_review(s, mut v),
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TUI loop
+// ---------------------------------------------------------------------------
+
+pub fn run_setup(paths: Paths, cfg: Config, providers: Vec<ProviderInfo>, secrets: ApiSecrets) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup } {
+    let models = if provider_available(providers.clone(), "opencode") { list_opencode_models() } else { Vec.new<str>() }
+    let state = SetupState.init(paths, cfg, providers, secrets, models)
+    let rcfg = tui.RunConfig { title: "bloodnews setup".clone(), mouse: false }
+    let rt = tui.Runtime.new<SetupMsg>(80, 24, ui.tokens.Theme.Dark, terminal.caps_from_env(), rcfg)
+    let wch = terminal.WakeChannel.open()
+    let inbox = std.sync.Channel.new<SetupMsg>(4)
+    let status = tui.run(
+        mut rt,
+        mut state,
+        rcfg,
+        wch,
+        inbox,
+        { mut s, mut v => draw_setup(mut s, mut v) },
+        { mut s, move msg => { let _ = s; let _ = msg; tui.Action.None } },
+        { mut s, ev, rx => { let _ = rx; handle_setup_key(mut s, ev) } },
+    )
+    std.sync.Channel.close(inbox)
+    std.sync.Channel.release(move inbox)
+    terminal.WakeChannel.close(move wch)
+    if status == 0 { return 0 }
+    return 1
+}

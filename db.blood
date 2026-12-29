@@ -1,0 +1,402 @@
+namespace bloodnews
+
+pub const SCHEMA_VERSION: i64 = 1
+/// Number of characters of article content loaded for feed excerpts.
+pub const VIEW_CONTENT_CHARS: u64 = 600u64
+/// Hard row cap for a single feed view load (saved/starred included).
+pub const VIEW_ROW_LIMIT: u64 = 5000u64
+
+/// Full schema; every statement is idempotent (`IF NOT EXISTS`).
+pub const SCHEMA_SQL: str = """
+CREATE TABLE IF NOT EXISTS items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source TEXT NOT NULL,
+  external_id TEXT NOT NULL,
+  url TEXT NOT NULL,
+  canonical_url TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  author TEXT NOT NULL DEFAULT '',
+  tags TEXT NOT NULL DEFAULT '[]',
+  topics TEXT NOT NULL DEFAULT '[]',
+  published_at INTEGER NOT NULL,
+  fetched_at INTEGER NOT NULL,
+  engagement INTEGER NOT NULL DEFAULT 0,
+  content_text TEXT NOT NULL DEFAULT '',
+  content_fetched_at INTEGER NOT NULL DEFAULT 0,
+  ai_summary TEXT NOT NULL DEFAULT '',
+  ai_provider TEXT NOT NULL DEFAULT '',
+  ai_at INTEGER NOT NULL DEFAULT 0,
+  starred INTEGER NOT NULL DEFAULT 0,
+  saved INTEGER NOT NULL DEFAULT 0,
+  saved_path TEXT NOT NULL DEFAULT '',
+  read INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS dismissed (canonical_url TEXT PRIMARY KEY, deleted_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS affinity (kind TEXT NOT NULL, key TEXT NOT NULL, weight INTEGER NOT NULL, PRIMARY KEY(kind, key));
+CREATE TABLE IF NOT EXISTS briefs (day TEXT NOT NULL, provider TEXT NOT NULL, text TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(day, provider));
+CREATE TABLE IF NOT EXISTS source_cursors (source_key TEXT PRIMARY KEY, cursor TEXT NOT NULL, updated_at INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS items_published ON items(published_at DESC);
+CREATE INDEX IF NOT EXISTS items_saved ON items(saved) WHERE saved = 1;
+CREATE INDEX IF NOT EXISTS items_starred ON items(starred) WHERE starred = 1;
+"""
+
+const ITEM_COLS: str = "id, source, external_id, url, canonical_url, title, summary, author, tags, topics, published_at, fetched_at, engagement, content_text, content_fetched_at, ai_summary, ai_provider, ai_at, starred, saved, saved_path, read"
+
+@derive(sql.Row)
+struct IdRow { id: u64 }
+
+@derive(sql.Row)
+struct AffinityRow { kind: str, key: str, weight: i64 }
+
+@derive(sql.Row)
+struct StarRow { id: u64, source: str, topics: str, canonical_url: str, starred: bool }
+
+@derive(sql.Row)
+struct CursorRow { source_key: str, cursor: str }
+
+/// Create/upgrade tables/indexes when missing and record `PRAGMA user_version`.
+pub fn migrate() -> () needs { sql.Db, sql.sqlite.Sqlite } fails { sql.Error } {
+    let current = sql.sqlite.Sqlite.pragma_i64("user_version")?
+    if current > SCHEMA_VERSION {
+        fail sql.Error.MigrationMismatch { version: current }
+    }
+    let _ = sql.exec_script(SCHEMA_SQL)?
+    if current < SCHEMA_VERSION {
+        sql.sqlite.Sqlite.pragma_exec("user_version = ${SCHEMA_VERSION}")?
+    }
+}
+
+/// All stored items (newest published first). Scores/caps are applied by `load_views`.
+pub fn load_items() -> Vec<Item> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT id, source, external_id, url, canonical_url, title, summary, author, tags, topics, published_at, fetched_at, engagement, content_text, content_fetched_at, ai_summary, ai_provider, ai_at, starred, saved, saved_path, read FROM items ORDER BY published_at DESC, id DESC".query_as<ItemRow>()?
+    let out = Vec.with_capacity<Item>(rows.len())
+    for r in rows {
+        out.push(ItemRow.to_item(r))
+    }
+    out
+}
+
+/// Items needed for the feed view: capped, with only an excerpt of `content_text`.
+/// Older but saved/starred items are retained; full article text is loaded on demand.
+pub fn load_items_for_view(cutoff: i64, limit: u64) -> Vec<Item> needs { sql.Db } fails { sql.Error } {
+    let cap = if limit == 0u64 { VIEW_ROW_LIMIT } else { limit }
+    let rows = sql"SELECT id, source, external_id, url, canonical_url, title, summary, author, tags, topics, published_at, fetched_at, engagement, substr(content_text, 1, ${VIEW_CONTENT_CHARS}) AS content_text, content_fetched_at, ai_summary, ai_provider, ai_at, starred, saved, saved_path, read FROM items WHERE published_at >= ${cutoff} OR saved = 1 OR starred = 1 ORDER BY published_at DESC, id DESC LIMIT ${cap}".query_as<ItemRow>()?
+    let out = Vec.with_capacity<Item>(rows.len())
+    for r in rows {
+        out.push(ItemRow.to_item(r))
+    }
+    out
+}
+
+/// Remove unstarred/unsaved items older than `retention_days` (0/negative disables pruning).
+pub fn prune_items(now: i64, retention_days: i64) -> u64 needs { sql.Db } fails { sql.Error } {
+    if retention_days <= 0i64 { return 0u64 }
+    let cutoff = now - retention_days * 86400i64
+    return sql.tx_write(|mut tx: sql.Tx| -> u64 {
+        let before = tx.scalar<i64>(sql"SELECT count(*) FROM items WHERE published_at < ${cutoff} AND saved = 0 AND starred = 0")?
+        let _ = tx.exec(sql"DELETE FROM items WHERE published_at < ${cutoff} AND saved = 0 AND starred = 0")?
+        let after = tx.scalar<i64>(sql"SELECT count(*) FROM items WHERE published_at < ${cutoff} AND saved = 0 AND starred = 0")?
+        let deleted = if before > after { (before - after).to_u64() } else { 0u64 }
+        return deleted
+    })?
+}
+
+pub fn load_item(id: u64) -> Option<Item> needs { sql.Db } fails { sql.Error } {
+    let row = sql"SELECT id, source, external_id, url, canonical_url, title, summary, author, tags, topics, published_at, fetched_at, engagement, content_text, content_fetched_at, ai_summary, ai_provider, ai_at, starred, saved, saved_path, read FROM items WHERE id = ${id}".query_opt<ItemRow>()?
+    match row {
+        .Some(r) => return .Some(ItemRow.to_item(r)),
+        .None => return .None,
+    }
+}
+
+/// Load persisted source cursors (X since_id and cached user IDs).
+pub fn load_cursors() -> Vec<CursorEntry> needs { sql.Db } fails { sql.Error } {
+    let rows = sql"SELECT source_key, cursor FROM source_cursors".query_as<CursorRow>()?
+    let out = Vec.with_capacity<CursorEntry>(rows.len())
+    for r in rows {
+        out.push(CursorEntry { key: r.source_key.clone(), value: r.cursor.clone() })
+    }
+    return out
+}
+
+priv fn save_cursors_tx(tx: sql.Tx, updates: Vec<CursorEntry>, now: i64) -> () needs { sql.Db } fails { sql.Error } {
+    if updates.len() == 0u64 { return }
+    for c in updates {
+        if c.value.is_empty() {
+            let _ = tx.exec(sql"DELETE FROM source_cursors WHERE source_key = ${c.key}")?
+        } else {
+            let _ = tx.exec(sql"INSERT INTO source_cursors(source_key, cursor, updated_at) VALUES(${c.key}, ${c.value}, ${now}) ON CONFLICT(source_key) DO UPDATE SET cursor = excluded.cursor, updated_at = excluded.updated_at")?
+        }
+    }
+}
+
+/// Insert or update cursor rows in one transaction.
+pub fn save_cursors(updates: Vec<CursorEntry>, now: i64) -> () needs { sql.Db } fails { sql.Error } {
+    if updates.len() == 0u64 { return }
+    let _ = sql.tx_write(|mut tx: sql.Tx| -> () {
+        let _ = save_cursors_tx(tx, updates, now)?
+    })?
+}
+
+/// `(source_weights, topic_weights)` from the affinity table.
+pub fn load_affinity() -> (Map<str, i64>, Map<str, i64>) needs { sql.Db } fails { sql.Error } {
+    let source_w = Map.new<str, i64>()
+    let topic_w = Map.new<str, i64>()
+    let rows = sql"SELECT kind, key, weight FROM affinity".query_as<AffinityRow>()?
+    for r in rows {
+        if r.kind == "source" {
+            source_w.insert(r.key.clone(), r.weight)
+        } else if r.kind == "topic" {
+            topic_w.insert(r.key.clone(), r.weight)
+        }
+    }
+    (source_w, topic_w)
+}
+
+/// Ranked views capped to `max_items` (0 means no cap).
+pub fn load_views(max_items: u64, now: i64) -> Vec<ItemView> needs { sql.Db } fails { sql.Error } {
+    let items = load_items()?
+    let (source_w, topic_w) = load_affinity()?
+    rank_views(move items, source_w, topic_w, now, max_items)
+}
+
+/// Production feed view load: bounded rows/excerpts and retention window.
+pub fn load_views_window(max_items: u64, now: i64, retention_days: i64) -> Vec<ItemView> needs { sql.Db } fails { sql.Error } {
+    let days = if retention_days > 0i64 { retention_days } else { DEFAULT_RETENTION_DAYS }
+    let cutoff = now - days * 86400i64
+    let row_cap = if max_items > 0u64 && max_items * 4u64 > VIEW_ROW_LIMIT { max_items * 4u64 } else { VIEW_ROW_LIMIT }
+    let items = load_items_for_view(cutoff, row_cap)?
+    let (source_w, topic_w) = load_affinity()?
+    rank_views(move items, source_w, topic_w, now, max_items)
+}
+
+/// Apply +/-1 to one affinity row, clamped to 0..=10; zero rows are deleted.
+fn affinity_delta(tx: sql.Tx, kind: str, key: str, delta: i64) -> () needs { sql.Db } fails { sql.Error } {
+    let old = tx.scalar_opt<i64>(sql"SELECT weight FROM affinity WHERE kind = ${kind} AND key = ${key}")? ?? 0i64
+    let next = std.num.clamp(old + delta, 0i64, 10i64)
+    if next <= 0 {
+        let _ = tx.exec(sql"DELETE FROM affinity WHERE kind = ${kind} AND key = ${key}")?
+    } else {
+        let _ = tx.exec(sql"INSERT INTO affinity(kind, key, weight) VALUES(${kind}, ${key}, ${next}) ON CONFLICT(kind, key) DO UPDATE SET weight = excluded.weight")?
+    }
+}
+
+/// Change one affinity row outside item star flows (used by tests and tuning).
+pub fn bump_affinity(kind: str, key: str, delta: i64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql.tx_write(|mut tx: sql.Tx| -> () {
+        affinity_delta(tx, kind, key, delta)?
+    })?
+}
+
+priv fn ingest_tx(tx: sql.Tx, items: Vec<Item>, now: i64, max_age_days: i64) -> u64 needs { sql.Db } fails { sql.Error } {
+    let inserted = 0u64
+    let cutoff = if max_age_days > 0 { now - max_age_days * 86400 } else { 0i64 }
+    for it in items {
+        let dismissed: i64 = tx.scalar(sql"SELECT count(*) FROM dismissed WHERE canonical_url = ${it.canonical_url}")?
+        if dismissed > 0 {
+            continue
+        }
+        let existing = tx.query_opt<IdRow>(sql"SELECT id FROM items WHERE canonical_url = ${it.canonical_url}")?
+        if existing is .Some(row) {
+            let _ = tx.exec(sql"UPDATE items SET engagement = MAX(engagement, ${it.engagement}), fetched_at = ${now} WHERE id = ${row.id}")?
+            continue
+        }
+        if max_age_days > 0 && it.published_at < cutoff {
+            continue
+        }
+        let tags_json = encode_str_list(it.tags)
+        let topics_json = encode_str_list(it.topics)
+        let _ = tx.exec(sql"INSERT INTO items (source, external_id, url, canonical_url, title, summary, author, tags, topics, published_at, fetched_at, engagement, content_text, content_fetched_at, ai_summary, ai_provider, ai_at, starred, saved, saved_path, read) VALUES (${it.source}, ${it.external_id}, ${it.url}, ${it.canonical_url}, ${it.title}, ${it.summary}, ${it.author}, ${tags_json}, ${topics_json}, ${it.published_at}, ${now}, ${it.engagement}, ${it.content_text}, ${it.content_fetched_at}, '', '', 0, 0, 0, '', 0)")?
+        inserted += 1
+    }
+    return inserted
+}
+
+/// Upsert fetched items in one write transaction. Returns how many rows were inserted.
+/// Canonical URLs already dismissed are skipped; duplicate canonicals only bump engagement/fetched_at.
+pub fn ingest(items: Vec<Item>, now: i64, max_age_days: i64) -> u64 needs { sql.Db } fails { sql.Error } {
+    return sql.tx_write(|mut tx: sql.Tx| -> u64 {
+        let n = ingest_tx(tx, items, now, max_age_days)?
+        n
+    })?
+}
+
+/// Upsert fetched items and their source cursors in one transaction so a cursor is
+/// only persisted when the item ingest commits.
+pub fn ingest_and_save_cursors(items: Vec<Item>, now: i64, max_age_days: i64, cursors: Vec<CursorEntry>) -> u64 needs { sql.Db } fails { sql.Error } {
+    return sql.tx_write(|mut tx: sql.Tx| -> u64 {
+        let inserted = ingest_tx(tx, items, now, max_age_days)?
+        let _ = save_cursors_tx(tx, cursors, now)?
+        inserted
+    })?
+}
+
+/// Toggle star on one item and adjust source/topic affinity in the same transaction.
+/// Returns the new starred state (false when the item does not exist).
+pub fn toggle_star(id: u64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> bool {
+        let row = tx.query_opt<StarRow>(sql"SELECT id, source, topics, canonical_url, starred FROM items WHERE id = ${id}")?
+        let .Some(r) = row else { return false }
+        let now_on = !r.starred
+        let flag = if now_on { 1i64 } else { 0i64 }
+        let _ = tx.exec(sql"UPDATE items SET starred = ${flag} WHERE id = ${id}")?
+        let delta = if now_on { 1i64 } else { -1i64 }
+        affinity_delta(tx, "source", r.source.clone(), delta)?
+        for topic in decode_str_list(r.topics) {
+            affinity_delta(tx, "topic", topic, delta)?
+        }
+        now_on
+    })?
+}
+
+/// Mark an item read by id (parameterized plain SQL).
+pub fn mark_read(id: u64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE items SET read = 1 WHERE id = ${id}".exec()?
+}
+
+/// Record the saved note path for an item.
+pub fn mark_saved(id: u64, path: str) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE items SET saved = 1, saved_path = ${path} WHERE id = ${id}".exec()?
+}
+
+/// Persist fetched article text.
+pub fn set_content(id: u64, text: str, fetched_at: i64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE items SET content_text = ${text}, content_fetched_at = ${fetched_at} WHERE id = ${id}".exec()?
+}
+
+/// Persist an AI summary as the item's current summary.
+pub fn set_summary(id: u64, text: str, provider: str, ai_at: i64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"UPDATE items SET ai_summary = ${text}, ai_provider = ${provider}, ai_at = ${ai_at} WHERE id = ${id}".exec()?
+}
+
+/// Latest cached brief text for exactly `(day, provider)`, or "" when absent.
+pub fn get_brief(day: str, provider: str) -> str needs { sql.Db } fails { sql.Error } {
+    sql"SELECT text FROM briefs WHERE day = ${day} AND provider = ${provider}".scalar_opt<str>()? ?? ""
+}
+
+/// Insert or replace a cached brief.
+pub fn put_brief(day: str, provider: str, text: str, created_at: i64) -> () needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO briefs(day, provider, text, created_at) VALUES(${day}, ${provider}, ${text}, ${created_at}) ON CONFLICT(day, provider) DO UPDATE SET text = excluded.text, created_at = excluded.created_at".exec()?
+}
+
+/// Delete an item, tombstone its canonical URL, and decrement star affinity when starred.
+/// Runs in one write transaction. Returns true when a row was deleted.
+pub fn delete_row(id: u64, now: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> bool {
+        let row = tx.query_opt<StarRow>(sql"SELECT id, source, topics, canonical_url, starred FROM items WHERE id = ${id}")?
+        let .Some(r) = row else { return false }
+        if r.starred {
+            affinity_delta(tx, "source", r.source.clone(), -1)?
+            for topic in decode_str_list(r.topics) {
+                affinity_delta(tx, "topic", topic, -1)?
+            }
+        }
+        let _ = tx.exec(sql"DELETE FROM items WHERE id = ${id}")?
+        let _ = tx.exec(sql"INSERT INTO dismissed(canonical_url, deleted_at) VALUES(${r.canonical_url}, ${now}) ON CONFLICT(canonical_url) DO UPDATE SET deleted_at = excluded.deleted_at")?
+        true
+    })?
+}
+
+/// Outcome of the save-to-vault flow (note write + DB flag).
+pub struct SaveOutcome {
+    pub ok: bool = false,
+    pub path: str = "",
+    pub message: str = "",
+}
+
+/// Outcome of the delete-with-trash flow.
+pub struct DeleteOutcome {
+    pub ok: bool = false,
+    pub message: str = "",
+    pub trash_path: str = "",
+}
+
+/// Write the Obsidian note for an item, then mark it saved. If the DB update fails the
+/// freshly written file is removed (and both problems reported if removal fails).
+pub fn save_item(id: u64, vault_root: str, notes_dir: str) -> SaveOutcome needs { std.sys.Fs, sql.Db } fails { sql.Error } {
+    let maybe = load_item(id)?
+    let .Some(item) = maybe else { return SaveOutcome { ok: false, message: "Item not found" } }
+    if item.saved && !item.saved_path.is_empty() && path_exists(item.saved_path.clone()) {
+        let real_root = try { std.sys.Fs.resolve(vault_root.clone())? } catch { _ => "".clone() }
+        let real_saved = try { std.sys.Fs.resolve(item.saved_path.clone())? } catch { _ => "".clone() }
+        if !real_root.is_empty() && !real_saved.is_empty() && path_within(real_root, real_saved) {
+            return SaveOutcome { ok: true, path: item.saved_path.clone(), message: "Already saved: ${item.saved_path}" }
+        }
+    }
+    let wr = write_note(vault_root, notes_dir, item)
+    if !wr.ok {
+        return SaveOutcome { ok: false, message: wr.message }
+    }
+    let saved_ok = try {
+        mark_saved(id, wr.path)?
+        true
+    } catch { e => {
+        let rm = remove_file(wr.path)
+        match rm {
+            .Ok(_) => return SaveOutcome { ok: false, message: "Note written but DB update failed: ${e}; file removed" },
+            .Err(re) => return SaveOutcome { ok: false, message: "Note written to ${wr.path} but DB update failed: ${e}; removing failed: ${re.message}" },
+        }
+    }}
+    let _ = saved_ok
+    return SaveOutcome { ok: true, path: wr.path, message: "Saved to ${wr.path}" }
+}
+
+/// Delete an item: move its saved note to `.trash` first, then tombstone the row and
+/// adjust star affinity in one transaction. A failed move leaves the DB untouched; a
+/// failed DB delete attempts to move the note back.
+pub fn delete_item(id: u64, vault_root: str, now: i64) -> DeleteOutcome needs { std.sys.Fs, sql.Db } fails { sql.Error } {
+    let maybe = load_item(id)?
+    let .Some(item) = maybe else { return DeleteOutcome { ok: false, message: "Item not found" } }
+    let trash_path: str = ""
+    let already_missing = false
+    let x_note_removed = false
+    let is_x = source_is_x(item.source.clone())
+    if item.saved && !item.saved_path.is_empty() {
+        if is_x {
+            // X display/storage terms require removing X Post text; never keep it in .trash.
+            let un = unlink_note(vault_root, item.saved_path)
+            if un.ok {
+                x_note_removed = true
+            } else if un.already_missing {
+                already_missing = true
+            } else {
+                return DeleteOutcome { ok: false, message: un.message }
+            }
+        } else {
+            let tr = trash_note(vault_root, item.saved_path)
+            if tr.ok {
+                trash_path = tr.trash_path
+            } else if tr.already_missing {
+                already_missing = true
+            } else {
+                return DeleteOutcome { ok: false, message: tr.message }
+            }
+        }
+    }
+    let res = try { delete_row(id, now)? } catch { e => {
+        let msg: str = "Delete failed: ${e}"
+        if x_note_removed {
+            msg = "Delete failed: ${e}; X note was removed and cannot be restored"
+        } else if !trash_path.is_empty() {
+            match restore_note(trash_path, item.saved_path) {
+                .Ok(_) => { msg = "Delete failed: ${e}; note restored" },
+                .Err(re) => { msg = "Delete failed: ${e}; note left at ${trash_path} (restore failed: ${re.message})" },
+            }
+        }
+        return DeleteOutcome { ok: false, message: msg, trash_path }
+    }}
+    if !res {
+        return DeleteOutcome { ok: false, message: "Item not found", trash_path }
+    }
+    if already_missing {
+        return DeleteOutcome { ok: true, message: "Note already missing; item deleted", trash_path }
+    }
+    if x_note_removed {
+        return DeleteOutcome { ok: true, message: "Deleted (X note removed)", trash_path }
+    }
+    if !trash_path.is_empty() {
+        return DeleteOutcome { ok: true, message: "Deleted (note moved to .trash)", trash_path }
+    }
+    return DeleteOutcome { ok: true, message: "Deleted", trash_path }
+}

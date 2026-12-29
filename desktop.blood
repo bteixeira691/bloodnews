@@ -1,0 +1,2172 @@
+namespace bloodnews
+
+/// Overlay dialogs for the native desktop app.
+@derive(Copy, Eq)
+pub enum DeskModal { None, Help, Accounts, Tokens, Sources, Themes, DeleteConfirm, Egg }
+
+/// Keyboard focus target among the three main panes.
+@derive(Copy, Eq)
+pub enum DeskPane { Sidebar, Feed, Reader }
+
+/// Vertical budget outside the story rows: header + status bar + feed chrome.
+pub const FEED_FIXED_CHROME: f32 = 223.0
+pub const FEED_ROW_GAP: f32 = 6.0
+pub const FEED_TARGET_ROW_HEIGHT: f32 = 128.0
+pub const FEED_MIN_ROW_HEIGHT: f32 = 96.0
+pub const NOTIFY_TTL_MS: i64 = 4500
+pub const NEW_STORY_BADGE_SECS: i64 = 12
+
+/// Messages handled by the native desktop UI.
+pub enum DMsg {
+    Poll,
+    Filter { f: Filter }
+    FilterSource { source: str }
+    FilterTopic { topic: str }
+    ClearFilters
+    SearchChanged { text: str }
+    ToggleSource { source_id: str }
+    AddFeedName { text: str }
+    AddFeedUrl { text: str }
+    AddFeed,
+    AddSuggestedFeed { id: str },
+    XCompliance,
+    Select { id: u64 },
+    Move { delta: i64 },
+    FocusPane { pane: DeskPane },
+    PaneCycle { delta: i64 },
+    PaneMove { delta: i64 },
+    PanePage { dir: i64 },
+    PaneJump { to: i64 },
+    PaneActivate,
+    ModalMove { delta: i64 },
+    ModalPage { dir: i64 },
+    ModalJump { to: i64 },
+    ModalActivate,
+    WheelScroll { pane: DeskPane, delta: i64 },
+    WheelDelta { pane: DeskPane, dy: f32 },
+    ModalWheel { dy: f32 },
+    Refresh,
+    Summarize { regenerate: bool },
+    Brief,
+    BackFeed,
+    ToggleStar,
+    SaveNote,
+    DeleteAsk,
+    DeleteConfirm,
+    DeleteCancel,
+    OpenUrl,
+    ReloadArticle,
+    OpenHelp,
+    OpenThemes,
+    ThemeSet { theme: str },
+    FocusSearch,
+    EggClick,
+    EggTrigger,
+    ToastDismiss,
+    ToastExpire { seq: u64 },
+    EggKeep,
+    EggNormal,
+    OpenAccounts,
+    OpenTokens,
+    OpenSources,
+    CloseModal,
+    TokenEditStart { name: str },
+    TokenInput { text: str },
+    TokenSave,
+    TokenCancel,
+    TokenClear { name: str },
+    ProviderSet { ix: u64 },
+    ModelSet { provider: str, model: str },
+    AccountSwitch { integration: str, credential: str },
+    OpenRepo,
+    RepoEntry { path: str, is_dir: bool },
+    RepoUp,
+    RepoReload,
+    Quit,
+}
+
+/// Plain UI state for the native desktop application (safe to store in the scene).
+pub struct DState {
+    pub ui: UiState = UiState {},
+    pub modal: DeskModal = DeskModal.None,
+    pub confirm_id: Option<u64> = .None,
+    pub egg_clicks: u8 = 0u8,
+    pub blood_mode: bool = false,
+    pub theme: str = DEFAULT_THEME,
+    pub cfg: Config = Config.defaults(),
+    pub source_filter: str = ""
+    pub topic_filter: str = ""
+    pub add_feed_name: str = ""
+    pub add_feed_url: str = ""
+    pub source_notice: str = ""
+    pub source_notice_ok: bool = true
+    pub secrets_path: str = ""
+    pub token_env: Vec<bool> = Vec.new<bool>()
+    pub token_file: Vec<bool> = Vec.new<bool>()
+    pub token_edit_key: str = ""
+    pub token_input: str = ""
+    pub token_notice: str = ""
+    pub token_notice_ok: bool = true
+    pub native_image: NativeImage = NativeImage {}
+    pub native_image_loading: bool = false
+    pub native_image_error: str = ""
+    pub native_image_upload_pending: bool = false
+    pub native_image_tex: Option<ui.ImageId> = .None
+    pub pane: DeskPane = DeskPane.Feed
+    pub feed_offset: u64 = 0u64
+    pub window_w: f32 = 1320.0
+    pub window_h: f32 = 860.0
+    pub opencode_loaded: bool = false
+    pub excerpt_pending: Vec<u64> = Vec.new<u64>()
+    pub excerpt_tried: Vec<u64> = Vec.new<u64>()
+    pub new_ids: Vec<u64> = Vec.new<u64>()
+    pub new_until: i64 = 0i64
+    pub toast_title: str = ""
+    pub toast_detail: str = ""
+    pub toast_tone: Tone = Tone.Normal
+    pub toast_seq: u64 = 0u64
+    pub drop_forward: bool = false
+    pub sidebar_sel: u64 = 0u64
+    pub sidebar_offset: u64 = 0u64
+    pub modal_sel: u64 = 0u64
+    pub modal_offset: u64 = 0u64
+    pub wheel_accum: f32 = 0.0
+    pub modal_wheel_accum: f32 = 0.0
+}
+
+/// Wheel/trackpad travel (points) accumulated per scroll step; a discrete wheel notch
+/// arrives as 40 points, so this keeps one notch close to one row/block while trackpad
+/// momentum no longer jumps multiple blocks per event.
+pub const WHEEL_POINTS_PER_STEP: f32 = 56.0
+
+pub fn dstate_init(paths: Paths, cfg: Config, providers: Vec<ProviderInfo>, selected: str) -> DState needs { std.sys.Clock } {
+    let provider_ix = 0u64
+    for i in 0..providers.len() {
+        if providers[i].id == selected { provider_ix = i }
+    }
+    let now = wall_secs()
+    let models = cfg.llm_models.clone()
+    let ui = UiState {
+        providers: providers.clone(),
+        provider_ix,
+        refresh_running: cfg.refresh_on_start,
+        now,
+        config_path: paths.config_path.clone(),
+        models,
+        status: if cfg.refresh_on_start { "Refreshing feeds…".clone() } else { "".clone() },
+        status_tone: if cfg.refresh_on_start { Tone.Info } else { Tone.Normal },
+    }
+    return DState {
+        ui,
+        modal: DeskModal.None,
+        confirm_id: .None,
+        theme: cfg.theme.clone(),
+        cfg: cfg.clone(),
+        secrets_path: paths.secrets_file.clone(),
+    }
+}
+
+fn desk_ensure_opencode_info(mut s: DState) needs { std.sys.Process, std.sys.Env } {
+    if s.opencode_loaded { return }
+    if current_provider_id(s.ui) != "opencode" || !provider_available(s.ui.providers.clone(), "opencode") { return }
+    s.ui.opencode_models = list_opencode_models()
+    s.ui.opencode_accounts = list_opencode_accounts()
+    s.opencode_loaded = true
+}
+
+/// Refresh the env/file presence badges shown by the API tokens dialog.
+fn desk_token_presence(mut s: DState) needs { std.sys.Env, std.sys.Fs } {
+    let env_flags = Vec.with_capacity<bool>(5u64)
+    let file_flags = Vec.with_capacity<bool>(5u64)
+    for key in ["X_BEARER_TOKEN", "GITHUB_TOKEN", "DAILY_DEV_TOKEN", "REDDIT_CLIENT_ID", "REDDIT_CLIENT_SECRET"] {
+        env_flags.push(secret_env_present(key.clone()))
+        file_flags.push(secret_file_present(s.secrets_path.clone(), key.clone()))
+    }
+    s.token_env = env_flags
+    s.token_file = file_flags
+}
+
+fn desk_current_id(s: DState) -> Option<u64> {
+    if s.ui.mode == Mode.Brief || s.ui.mode == Mode.RepoBrowse || s.ui.mode == Mode.RepoFile {
+        if s.ui.mode == Mode.Brief { return s.ui.selected_id }
+        return s.ui.reader_item
+    }
+    if s.ui.mode == Mode.Reader && s.pane == DeskPane.Reader {
+        return s.ui.reader_item
+    }
+    return s.ui.selected_id
+}
+
+fn desk_pane_name(pane: DeskPane) -> str {
+    match pane {
+        .Sidebar => return "Sidebar".clone(),
+        .Feed => return "Feed".clone(),
+        .Reader => return "Reader".clone(),
+    }
+}
+
+pub fn dui_feed_available_height(window_h: f32) -> f32 {
+    let h = if std.f32.is_finite(window_h) && window_h > 0.0 { window_h } else { 860.0 }
+    let avail = h - FEED_FIXED_CHROME
+    if avail < FEED_MIN_ROW_HEIGHT { return FEED_MIN_ROW_HEIGHT }
+    return avail
+}
+
+pub fn dui_feed_visible_rows(window_h: f32) -> u64 {
+    let avail = dui_feed_available_height(window_h)
+    let pitch = FEED_TARGET_ROW_HEIGHT + FEED_ROW_GAP
+    let count = (avail / pitch + 0.5).to_u64()
+    if count < 1u64 { count = 1u64 }
+    let max_count = ((avail + FEED_ROW_GAP) / (FEED_MIN_ROW_HEIGHT + FEED_ROW_GAP)).to_u64()
+    if max_count >= 1u64 && count > max_count { count = max_count }
+    return count
+}
+
+pub fn dui_feed_row_height(window_h: f32) -> f32 {
+    let avail = dui_feed_available_height(window_h)
+    let count = dui_feed_visible_rows(window_h).to_f32()
+    let gaps = (count - 1.0) * FEED_ROW_GAP
+    let h = (avail - gaps) / count
+    if h < FEED_MIN_ROW_HEIGHT { return FEED_MIN_ROW_HEIGHT }
+    return h
+}
+
+fn without_id(xs: Vec<u64>, id: u64) -> Vec<u64> {
+    let out = Vec.with_capacity<u64>(xs.len())
+    for x in xs {
+        if x != id { out.push(x) }
+    }
+    return out
+}
+
+pub fn wall_ms() -> i64 needs { std.sys.Clock } {
+    return std.sys.Clock.wall().ns / 1_000_000i64
+}
+
+pub const DROP_CYCLE_MS: i64 = 2400
+
+/// True while the logo animation plays forward (drop falls, then splash expands).
+pub fn drop_cycle_forward(ms: i64) -> bool {
+    if ms < 0i64 { return true }
+    return (ms % DROP_CYCLE_MS) < (DROP_CYCLE_MS / 2i64)
+}
+
+fn desk_notify(mut s: DState, title: str, detail: str, tone: Tone) -> u64 {
+    s.toast_seq += 1u64
+    s.toast_title = title.clone()
+    s.toast_detail = detail.clone()
+    s.toast_tone = tone
+    return s.toast_seq
+}
+
+fn desk_expire_new_ids(mut s: DState) {
+    if s.new_until > 0i64 && s.ui.now >= s.new_until {
+        s.new_ids.clear()
+        s.new_until = 0i64
+    }
+}
+
+fn desk_item_needs_excerpt(item: Item) -> bool {
+    if source_is_x(item.source.clone()) { return false }
+    return item.content_text.trim().is_empty() && item.summary.trim().is_empty()
+}
+
+fn desk_prefetch_excerpts(mut s: DState, fetch_tx: std.sync.Sink<FetchCmd>) {
+    if s.excerpt_pending.len() >= 3u64 { return }
+    let n = s.ui.visible.len()
+    if n == 0u64 { return }
+    let rows = dui_feed_visible_rows(s.window_h)
+    let start = dui_feed_window_start(s)
+    let end = if start + rows > n { n } else { start + rows }
+    for vi in start..end {
+        if s.excerpt_pending.len() >= 3u64 { return }
+        let id = s.ui.visible[vi]
+        if s.excerpt_tried.contains(id) || s.excerpt_pending.contains(id) { continue }
+        let .Some(ix) = index_of_item(s.ui, id) else { continue }
+        if !desk_item_needs_excerpt(s.ui.items[ix].item) { continue }
+        s.excerpt_tried.push(id)
+        s.excerpt_pending.push(id)
+        let _ = fetch_tx.send(FetchCmd.LoadArticle { id })
+    }
+}
+
+fn desk_feed_clamp_offset(mut s: DState) {
+    let n = s.ui.visible.len()
+    let rows = dui_feed_visible_rows(s.window_h)
+    if n <= rows {
+        s.feed_offset = 0u64
+        return
+    }
+    let max_off = n - rows
+    if s.feed_offset > max_off { s.feed_offset = max_off }
+}
+
+fn desk_feed_clamp(mut s: DState) {
+    desk_feed_clamp_offset(mut s)
+    let n = s.ui.visible.len()
+    if n == 0u64 { return }
+    let win = dui_feed_visible_rows(s.window_h)
+    if win >= n { return }
+    let max_off = n - win
+    if s.ui.selected_ix < s.feed_offset { s.feed_offset = s.ui.selected_ix }
+    if s.ui.selected_ix >= s.feed_offset + win {
+        s.feed_offset = s.ui.selected_ix - win + 1u64
+    }
+    if s.feed_offset > max_off { s.feed_offset = max_off }
+}
+
+fn desk_sidebar_clamp_offset(mut s: DState) {
+    let total = dui_sidebar_scroll_rows(s)
+    let visible = dui_sidebar_visible_rows(s.window_h)
+    let max_off = if total > visible { total - visible } else { 0u64 }
+    if s.sidebar_offset > max_off { s.sidebar_offset = max_off }
+}
+
+fn desk_sidebar_ensure_visible(mut s: DState) {
+    let actions = dui_sidebar_actions(s)
+    let n = actions.len()
+    if n == 0u64 {
+        s.sidebar_sel = 0u64
+        s.sidebar_offset = 0u64
+        return
+    }
+    if s.sidebar_sel >= n { s.sidebar_sel = n - 1u64 }
+    if s.sidebar_sel < 4u64 {
+        s.sidebar_offset = 0u64
+        return
+    }
+    let row = dui_sidebar_scroll_row(s, s.sidebar_sel)
+    let total = dui_sidebar_scroll_rows(s)
+    let visible = dui_sidebar_visible_rows(s.window_h)
+    let max_off = if total > visible { total - visible } else { 0u64 }
+    if s.sidebar_offset > max_off { s.sidebar_offset = max_off }
+    if row < s.sidebar_offset { s.sidebar_offset = row }
+    if row >= s.sidebar_offset + visible {
+        s.sidebar_offset = row - visible + 1u64
+    }
+    if s.sidebar_offset > max_off { s.sidebar_offset = max_off }
+}
+
+fn desk_handle_native_image(mut s: DState, id: u64, url: str, move image: NativeImage, error: Option<str>) {
+    if s.ui.reader_item != .Some(id) { return }
+    s.native_image_loading = false
+    match error {
+        .Some(e) => {
+            s.native_image = NativeImage {}
+            s.native_image_error = e.clone()
+            s.native_image_upload_pending = false
+        },
+        .None => {
+            if image.w > 0u32 && image.h > 0u32 && image.pixels.len() > 0u64 {
+                s.native_image = image
+                s.native_image_error = "".clone()
+                s.native_image_upload_pending = true
+            } else {
+                s.native_image = NativeImage {}
+                s.native_image_error = "".clone()
+                s.native_image_upload_pending = false
+            }
+        },
+    }
+    let _ = url
+}
+
+fn desk_open_reader(mut s: DState, id: u64, mark_read: bool, db_tx: std.sync.Sink<DbCmd>, fetch_tx: std.sync.Sink<FetchCmd>) needs { std.sys.Clock } {
+    let .Some(ix) = index_of_item(s.ui, id) else { return }
+    let empty = s.ui.items[ix].item.content_text.is_empty()
+    let was_read = s.ui.items[ix].item.read
+    s.ui.mode = Mode.Reader
+    s.pane = DeskPane.Reader
+    s.ui.reader_item = .Some(id)
+    s.ui.reader_loading = empty
+    s.ui.reader_error = "".clone()
+    s.ui.reader_offset = 0u64
+    s.ui.reader_image = ImageBlock {}
+    s.ui.reader_image_loading = false
+    s.ui.reader_image_error = "".clone()
+    s.ui.reader_image_hidden = true
+    s.native_image = NativeImage {}
+    s.native_image_loading = true
+    s.native_image_error = "".clone()
+    s.native_image_upload_pending = false
+    s.ui.now = wall_secs()
+    if mark_read && !was_read {
+        let _ = db_tx.send(DbCmd.MarkRead { id })
+    }
+    if empty {
+        let _ = fetch_tx.send(FetchCmd.LoadArticle { id })
+    }
+    let _ = fetch_tx.send(FetchCmd.LoadNativeImage { id, max_w: NATIVE_IMAGE_MAX_W, max_h: NATIVE_IMAGE_MAX_H })
+}
+
+fn desk_select_and_open(mut s: DState, id: u64, db_tx: std.sync.Sink<DbCmd>, fetch_tx: std.sync.Sink<FetchCmd>) needs { std.sys.Clock } {
+    let n = s.ui.visible.len()
+    let i = 0u64
+    while i < n {
+        if s.ui.visible[i] == id {
+            s.ui.selected_ix = i
+            break
+        }
+        i += 1u64
+    }
+    s.ui.selected_id = .Some(id)
+    desk_open_reader(mut s, id, true, db_tx, fetch_tx)
+}
+
+fn desk_request_summary(mut s: DState, regenerate: bool, db_tx: std.sync.Sink<DbCmd>, fetch_tx: std.sync.Sink<FetchCmd>, ai_tx: std.sync.Sink<AiCmd>) needs { std.sys.Clock } {
+    if s.ui.ai_running {
+        set_status(mut s.ui, "AI is already working on something", Tone.Warning)
+        return
+    }
+    let .Some(id) = desk_current_id(s) else {
+        set_status(mut s.ui, "Select a story first", Tone.Warning)
+        return
+    }
+    let provider = current_provider_id(s.ui)
+    if provider.is_empty() {
+        set_status(mut s.ui, NO_AI_STATUS.clone(), Tone.Error)
+        return
+    }
+    let from_feed = s.ui.mode == Mode.Feed || (s.ui.mode == Mode.Reader && s.pane == DeskPane.Feed)
+    if from_feed {
+        desk_open_reader(mut s, id, false, db_tx, fetch_tx)
+    }
+    let .Some(ix) = index_of_item(s.ui, id) else { return }
+    if source_is_x(s.ui.items[ix].item.source.clone()) && !s.cfg.x.allow_ai {
+        set_status(mut s.ui, "AI is off for X posts — set [x] allow_ai = true to opt in", Tone.Warning)
+        return
+    }
+    if !regenerate && !s.ui.items[ix].item.ai_summary.is_empty() {
+        set_status(mut s.ui, "Showing cached AI summary", Tone.Normal)
+        return
+    }
+    s.ui.ai_running = true
+    let label = provider_label(provider.clone())
+    let model = s.ui.models.lookup(provider.clone()) ?? ""
+    set_status(mut s.ui, "Asking ${label} for a summary…", Tone.Info)
+    let _ = ai_tx.send(AiCmd.Summary { id, provider, model })
+}
+
+fn desk_ai_ids_for_brief(s: DState, ids: Vec<u64>) -> Vec<u64> {
+    if s.cfg.x.allow_ai { return ids.clone() }
+    let out = Vec.with_capacity<u64>(ids.len())
+    for id in ids {
+        match index_of_item(s.ui, id) {
+            .Some(ix) => {
+                if !source_is_x(s.ui.items[ix].item.source.clone()) { out.push(id) }
+            },
+            .None => (),
+        }
+    }
+    return out
+}
+
+fn desk_request_brief(mut s: DState, db_tx: std.sync.Sink<DbCmd>, ai_tx: std.sync.Sink<AiCmd>) {
+    if s.ui.ai_running {
+        set_status(mut s.ui, "AI is already working on something", Tone.Warning)
+        return
+    }
+    if s.ui.visible.is_empty() {
+        set_status(mut s.ui, "No stories for a brief", Tone.Warning)
+        return
+    }
+    let provider = current_provider_id(s.ui)
+    if provider.is_empty() {
+        set_status(mut s.ui, NO_AI_STATUS.clone(), Tone.Error)
+        return
+    }
+    let day = today_utc_day(s.ui.now)
+    if s.ui.mode == Mode.Brief {
+        let ids = desk_ai_ids_for_brief(s, top_visible_ids(s.ui))
+        if ids.is_empty() {
+            set_status(mut s.ui, "No non-X stories for a brief — set [x] allow_ai = true to include X posts", Tone.Warning)
+            return
+        }
+        let model = s.ui.models.lookup(provider.clone()) ?? ""
+        s.ui.ai_running = true
+        s.ui.brief_loading = true
+        s.ui.brief_requested = false
+        s.ui.brief_day = day.clone()
+        s.ui.brief_provider = provider.clone()
+        set_status(mut s.ui, "Writing daily brief…", Tone.Info)
+        let _ = ai_tx.send(AiCmd.Brief { day, provider, model, ids })
+        return
+    }
+    if !s.cfg.x.allow_ai {
+        let remaining = desk_ai_ids_for_brief(s, top_visible_ids(s.ui))
+        if remaining.is_empty() {
+            set_status(mut s.ui, "No non-X stories for a brief — set [x] allow_ai = true to include X posts", Tone.Warning)
+            return
+        }
+    }
+    s.ui.brief_day = day.clone()
+    s.ui.brief_provider = provider.clone()
+    s.ui.brief_requested = true
+    s.ui.brief_loading = true
+    set_status(mut s.ui, "Loading today's brief…", Tone.Info)
+    let _ = db_tx.send(DbCmd.GetBrief { day, provider })
+}
+
+fn desk_open_repo(mut s: DState, fetch_tx: std.sync.Sink<FetchCmd>) {
+    let .Some(id) = desk_current_id(s) else {
+        set_status(mut s.ui, "Select a GitHub story first", Tone.Warning)
+        return
+    }
+    let .Some(ix) = index_of_item(s.ui, id) else { return }
+    let it = s.ui.items[ix].item
+    if it.source != "github" {
+        set_status(mut s.ui, "Only GitHub stories have a repo browser", Tone.Warning)
+        return
+    }
+    let repo = if !it.external_id.trim().is_empty() { it.external_id.trim().clone() } else { desk_repo_from_url(it.url) }
+    if repo.is_empty() {
+        set_status(mut s.ui, "Could not determine repository name", Tone.Error)
+        return
+    }
+    let return_mode = if s.ui.mode == Mode.Reader { Mode.Reader } else { Mode.Feed }
+    s.ui.repo = RepoState { repo: repo.clone(), loading: true, return_mode, sel: 0u64, offset: 0u64 }
+    s.ui.mode = Mode.RepoBrowse
+    s.pane = DeskPane.Reader
+    set_status(mut s.ui, "Loading ${repo}…", Tone.Info)
+    let _ = fetch_tx.send(FetchCmd.LoadRepo { repo })
+}
+
+fn desk_repo_from_url(url: str) -> str {
+    let trimmed = url.trim()
+    let scheme = 0u64
+    let i = 0u64
+    while i + 3u64 <= trimmed.len() {
+        if trimmed[i..i + 3u64] == "://" { scheme = i + 3u64; break }
+        i += 1u64
+    }
+    if scheme == 0u64 { return "".clone() }
+    let host_end = scheme
+    while host_end < trimmed.len() {
+        let b = trimmed.byte(host_end)
+        if b == '/' || b == '?' || b == '#' { break }
+        host_end += 1u64
+    }
+    if host_end >= trimmed.len() || trimmed.byte(host_end) != '/' { return "".clone() }
+    let start = host_end + 1u64
+    let end = start
+    let seg = 0u64
+    while end < trimmed.len() {
+        let b = trimmed.byte(end)
+        if b == '/' || b == '?' || b == '#' { break }
+        end += 1u64
+    }
+    if end <= start { return "".clone() }
+    let owner = trimmed[start..end].clone()
+    let repo_start = end + 1u64
+    if repo_start >= trimmed.len() { return "".clone() }
+    let repo_end = repo_start
+    while repo_end < trimmed.len() {
+        let b = trimmed.byte(repo_end)
+        if b == '/' || b == '?' || b == '#' { break }
+        repo_end += 1u64
+    }
+    if repo_end <= repo_start { return "".clone() }
+    let name = trimmed[repo_start..repo_end].clone()
+    let clean = if name.ends_with(".git") { name[0..name.len() - 4u64].clone() } else { name }
+    return "${owner}/${clean}"
+}
+
+fn desk_stable_score(iv: ItemView) -> f64 {
+    if iv.item.read { return iv.score + READ_PENALTY }
+    return iv.score
+}
+
+fn desk_compare_stable(a: ItemView, b: ItemView) -> Ordering {
+    let sa = desk_stable_score(a)
+    let sb = desk_stable_score(b)
+    if sa > sb { return Ordering.Less }
+    if sa < sb { return Ordering.Greater }
+    if a.item.published_at > b.item.published_at { return Ordering.Less }
+    if a.item.published_at < b.item.published_at { return Ordering.Greater }
+    if a.item.id > b.item.id { return Ordering.Less }
+    if a.item.id < b.item.id { return Ordering.Greater }
+    return Ordering.Equal
+}
+
+fn desk_source_title(source_id: str) -> str {
+    if source_id == "hackernews" { return "Hacker News".clone() }
+    if source_id == "devto" { return "Dev.to".clone() }
+    if source_id == "github" { return "GitHub".clone() }
+    if source_id == "dailydev" { return "daily.dev".clone() }
+    if source_id == "reddit" { return "Reddit".clone() }
+    if source_id == "rss" { return "RSS / Atom".clone() }
+    if source_id == "x" { return "X (Twitter)".clone() }
+    return source_id.clone()
+}
+
+fn desk_source_enabled(cfg: Config, source_id: str) -> Option<bool> {
+    if source_id == "hackernews" { return .Some(cfg.hackernews) }
+    if source_id == "devto" { return .Some(cfg.devto) }
+    if source_id == "github" { return .Some(cfg.github) }
+    if source_id == "dailydev" { return .Some(cfg.dailydev) }
+    if source_id == "reddit" { return .Some(cfg.reddit) }
+    if source_id == "rss" { return .Some(cfg.rss) }
+    if source_id == "x" { return .Some(cfg.x.enabled) }
+    return .None
+}
+
+fn desk_apply_source_flag(cfg: Config, source_id: str, enabled: bool) -> Config {
+    let out = cfg.clone()
+    if source_id == "hackernews" { out.hackernews = enabled }
+    else if source_id == "devto" { out.devto = enabled }
+    else if source_id == "github" { out.github = enabled }
+    else if source_id == "dailydev" { out.dailydev = enabled }
+    else if source_id == "reddit" { out.reddit = enabled }
+    else if source_id == "rss" { out.rss = enabled }
+    else if source_id == "x" { out.x.enabled = enabled }
+    return out
+}
+
+fn desk_feed_name_from_url(url: str) -> str {
+    let trimmed = url.trim()
+    let scheme = 0u64
+    let i = 0u64
+    while i + 3u64 <= trimmed.len() {
+        if trimmed[i..i + 3u64] == "://" {
+            scheme = i + 3u64
+            break
+        }
+        i += 1u64
+    }
+    if scheme == 0u64 { return "feed".clone() }
+    let auth_end = scheme
+    while auth_end < trimmed.len() {
+        let b = trimmed.byte(auth_end)
+        if b == '/' || b == '?' || b == '#' { break }
+        auth_end += 1u64
+    }
+    let authority = trimmed[scheme..auth_end]
+    let host_start = 0u64
+    let j = 0u64
+    while j < authority.len() {
+        if authority.byte(j) == '@' { host_start = j + 1u64 }
+        j += 1u64
+    }
+    let host_seg = authority[host_start..]
+    let host_end = host_seg.len()
+    let k = 0u64
+    while k < host_seg.len() {
+        if host_seg.byte(k) == ':' {
+            host_end = k
+            break
+        }
+        k += 1u64
+    }
+    let host = host_seg[0..host_end]
+    let clean = if host.starts_with("www.") { host[4..].clone() } else { host.clone() }
+    if clean.is_empty() { return "feed".clone() }
+    return clean
+}
+
+fn desk_narrow_visible(mut s: DState, prev_id: Option<u64>) {
+    let source_match = s.source_filter.is_empty()
+    let topic_match = s.topic_filter.is_empty()
+    if source_match && topic_match { return }
+    let src = s.source_filter.clone()
+    let topic = s.topic_filter.clone()
+    let kept = Vec.with_capacity<u64>(s.ui.visible.len())
+    let vis_n = s.ui.visible.len()
+    let i = 0u64
+    while i < vis_n {
+        let id = s.ui.visible[i]
+        if index_of_item(s.ui, id) is .Some(ix) {
+            let source_ok = src.is_empty() || s.ui.items[ix].item.source == src
+            let topic_ok = topic.is_empty() || s.ui.items[ix].item.topics.contains(topic.clone())
+            if source_ok && topic_ok { kept.push(id) }
+        }
+        i += 1u64
+    }
+    s.ui.visible = kept
+    let n = s.ui.visible.len()
+    if n == 0u64 {
+        s.ui.selected_ix = 0
+        s.ui.selected_id = .None
+        s.ui.list_offset = 0
+        return
+    }
+    let chosen = 0u64
+    if prev_id is .Some(pid) {
+        let k = 0u64
+        while k < n {
+            if s.ui.visible[k] == pid {
+                chosen = k
+                break
+            }
+            k += 1u64
+        }
+    }
+    if chosen >= n { chosen = n - 1u64 }
+    s.ui.selected_ix = chosen
+    s.ui.selected_id = .Some(s.ui.visible[chosen])
+    if s.ui.list_offset >= n { s.ui.list_offset = n - 1u64 }
+}
+
+fn desk_apply_filters(mut s: DState) {
+    let prev_id = s.ui.selected_id
+    rebuild_visible(mut s.ui)
+    desk_narrow_visible(mut s, prev_id)
+    desk_feed_clamp(mut s)
+}
+
+/// Keep the feed stable when a story is opened/marked read: desktop neutralizes the
+/// read penalty for ordering so clicking a story does not make its row jump away.
+fn desk_stabilize_order(mut s: DState) {
+    s.ui.items.sort_by(desk_compare_stable)
+    let prev_id = s.ui.selected_id
+    rebuild_visible(mut s.ui)
+    desk_narrow_visible(mut s, prev_id)
+    desk_feed_clamp_offset(mut s)
+}
+
+fn desk_clamp_offset(cur: u64, delta: i64, max: u64) -> u64 {
+    if delta < 0i64 {
+        let d = (-delta).to_u64()
+        if d > cur { return 0u64 }
+        let next = cur - d
+        if next > max { return max }
+        return next
+    }
+    let d = delta.to_u64()
+    let next = cur + d
+    if next > max { return max }
+    return next
+}
+
+fn desk_pane_index(pane: DeskPane) -> i64 {
+    match pane {
+        .Sidebar => return 0i64,
+        .Feed => return 1i64,
+        .Reader => return 2i64,
+    }
+}
+
+fn desk_pane_at(ix: i64) -> DeskPane {
+    if ix <= 0i64 { return DeskPane.Sidebar }
+    if ix == 1i64 { return DeskPane.Feed }
+    return DeskPane.Reader
+}
+
+fn desk_focus_pane(mut s: DState, pane: DeskPane, db_tx: std.sync.Sink<DbCmd>, fetch_tx: std.sync.Sink<FetchCmd>) needs { std.sys.Clock } {
+    match pane {
+        .Sidebar => {
+            s.pane = DeskPane.Sidebar
+            desk_sidebar_ensure_visible(mut s)
+            set_status(mut s.ui, "Focus: Sidebar · j/k move · Enter apply · l focus feed", Tone.Info)
+        },
+        .Feed => {
+            s.pane = DeskPane.Feed
+            desk_feed_clamp(mut s)
+            set_status(mut s.ui, "Focus: Feed · j/k select · Enter read · l focus reader", Tone.Info)
+        },
+        .Reader => {
+            if s.ui.mode == Mode.Feed {
+                let .Some(id) = s.ui.selected_id else {
+                    set_status(mut s.ui, "Select a story first, then focus Reader", Tone.Warning)
+                    return
+                }
+                desk_select_and_open(mut s, id, db_tx, fetch_tx)
+            }
+            s.pane = DeskPane.Reader
+            let hint = if s.ui.mode == Mode.Brief { "j/k scroll brief · Esc back" }
+                else if s.ui.mode == Mode.RepoBrowse { "j/k select · Enter open · Esc up" }
+                else if s.ui.mode == Mode.RepoFile { "j/k scroll file · Esc back" }
+                else { "j/k scroll article · Esc back" }
+            set_status(mut s.ui, "Focus: Reader · ${hint}", Tone.Info)
+        },
+    }
+}
+
+fn desk_sidebar_move(mut s: DState, delta: i64) {
+    let n = dui_sidebar_actions(s).len()
+    if n == 0u64 { return }
+    s.sidebar_sel = desk_clamp_offset(s.sidebar_sel, delta, n - 1u64)
+    desk_sidebar_ensure_visible(mut s)
+}
+
+fn desk_sidebar_activate(mut s: DState) {
+    let actions = dui_sidebar_actions(s)
+    if s.sidebar_sel >= actions.len() { return }
+    let a = actions[s.sidebar_sel].clone()
+    match a.kind {
+        .Tab => {
+            s.ui.filter = a.filter
+            desk_apply_filters(mut s)
+        },
+        .Source => {
+            s.source_filter = a.value.clone()
+            desk_apply_filters(mut s)
+        },
+        .Topic => {
+            s.topic_filter = a.value.clone()
+            desk_apply_filters(mut s)
+        },
+    }
+}
+
+fn desk_reader_scroll(mut s: DState, delta: i64) {
+    if s.ui.reader_item is .Some(id) {
+        if index_of_item(s.ui, id) is .Some(ix) {
+            let max_off = dui_reader_scroll_max(s, ix)
+            s.ui.reader_offset = desk_clamp_offset(s.ui.reader_offset, delta, max_off)
+        }
+    }
+}
+
+fn desk_reader_jump(mut s: DState, top: bool) {
+    if s.ui.reader_item is .Some(id) {
+        if index_of_item(s.ui, id) is .Some(ix) {
+            if top { s.ui.reader_offset = 0u64 } else { s.ui.reader_offset = dui_reader_scroll_max(s, ix) }
+        }
+    }
+}
+
+fn desk_brief_scroll(mut s: DState, delta: i64) {
+    let max_off = dui_brief_scroll_max(s)
+    s.ui.brief_offset = desk_clamp_offset(s.ui.brief_offset, delta, max_off)
+}
+
+fn desk_brief_jump(mut s: DState, top: bool) {
+    if top { s.ui.brief_offset = 0u64 } else { s.ui.brief_offset = dui_brief_scroll_max(s) }
+}
+
+fn desk_repo_move(mut s: DState, delta: i64) {
+    if s.ui.mode == Mode.RepoBrowse {
+        let entries = dui_repo_entries(s)
+        let n = entries.len()
+        if n == 0u64 { return }
+        s.ui.repo.sel = desk_clamp_offset(s.ui.repo.sel, delta, n - 1u64)
+        let win = DUI_REPO_WINDOW_ROWS
+        let max_off = if n > win { n - win } else { 0u64 }
+        if s.ui.repo.sel < s.ui.repo.offset { s.ui.repo.offset = s.ui.repo.sel }
+        if s.ui.repo.sel >= s.ui.repo.offset + win { s.ui.repo.offset = s.ui.repo.sel - win + 1u64 }
+        if s.ui.repo.offset > max_off { s.ui.repo.offset = max_off }
+    } else if s.ui.mode == Mode.RepoFile {
+        let n = dui_repo_file_lines(s.ui.repo).len()
+        if n == 0u64 { return }
+        let max_off = if n > DUI_REPO_FILE_ROWS { n - DUI_REPO_FILE_ROWS } else { 0u64 }
+        s.ui.repo.file_offset = desk_clamp_offset(s.ui.repo.file_offset, delta, max_off)
+    }
+}
+
+fn desk_repo_jump(mut s: DState, top: bool) {
+    if s.ui.mode == Mode.RepoBrowse {
+        if top {
+            s.ui.repo.sel = 0u64
+            s.ui.repo.offset = 0u64
+        } else {
+            let entries = dui_repo_entries(s)
+            let n = entries.len()
+            if n > 0u64 {
+                s.ui.repo.sel = n - 1u64
+                let win = DUI_REPO_WINDOW_ROWS
+                s.ui.repo.offset = if n > win { n - win } else { 0u64 }
+            }
+        }
+    } else if s.ui.mode == Mode.RepoFile {
+        if top {
+            s.ui.repo.file_offset = 0u64
+        } else {
+            let n = dui_repo_file_lines(s.ui.repo).len()
+            s.ui.repo.file_offset = if n > DUI_REPO_FILE_ROWS { n - DUI_REPO_FILE_ROWS } else { 0u64 }
+        }
+    }
+}
+
+fn desk_repo_open_entry(mut s: DState, path: str, is_dir: bool, fetch_tx: std.sync.Sink<FetchCmd>) {
+    if s.ui.repo.repo.is_empty() { return }
+    if is_dir {
+        s.ui.repo.dir = path.clone()
+        s.ui.repo.sel = 0u64
+        s.ui.repo.offset = 0u64
+        desk_repo_rebuild(mut s)
+    } else {
+        s.ui.repo.file_path = path.clone()
+        s.ui.repo.file_loading = true
+        s.ui.repo.file_error = "".clone()
+        s.ui.repo.file_text = "".clone()
+        s.ui.repo.file_lines = Vec.new<str>()
+        s.ui.repo.file_truncated = false
+        s.ui.repo.file_offset = 0u64
+        s.ui.repo.file_col = 0u64
+        s.ui.mode = Mode.RepoFile
+        set_status(mut s.ui, "Loading ${path}…", Tone.Info)
+        let _ = fetch_tx.send(FetchCmd.LoadRepoFile { repo: s.ui.repo.repo.clone(), path: path.clone(), branch: s.ui.repo.branch.clone() })
+    }
+}
+
+fn desk_pane_move(mut s: DState, delta: i64) {
+    match s.pane {
+        .Sidebar => desk_sidebar_move(mut s, delta),
+        .Feed => {
+            move_selection(mut s.ui, delta)
+            desk_feed_clamp(mut s)
+        },
+        .Reader => {
+            match s.ui.mode {
+                .Reader => desk_reader_scroll(mut s, delta),
+                .Brief => desk_brief_scroll(mut s, delta),
+                .RepoBrowse => desk_repo_move(mut s, delta),
+                .RepoFile => desk_repo_move(mut s, delta),
+                _ => (),
+            }
+        },
+    }
+}
+
+fn desk_pane_page(mut s: DState, dir: i64) {
+    match s.pane {
+        .Sidebar => {
+            let visible = dui_sidebar_visible_rows(s.window_h)
+            desk_sidebar_move(mut s, dir * visible.to_i64())
+        },
+        .Feed => {
+            let step = dui_feed_visible_rows(s.window_h).to_i64()
+            move_selection(mut s.ui, dir * step)
+            desk_feed_clamp(mut s)
+        },
+        .Reader => {
+            match s.ui.mode {
+                .Reader => {
+                    if s.ui.reader_item is .Some(id) {
+                        if index_of_item(s.ui, id) is .Some(ix) {
+                            let step = dui_reader_scroll_page(s, ix).to_i64()
+                            let max_off = dui_reader_scroll_max(s, ix)
+                            s.ui.reader_offset = desk_clamp_offset(s.ui.reader_offset, dir * step, max_off)
+                        }
+                    }
+                },
+                .Brief => {
+                    let step = dui_brief_scroll_page(s).to_i64()
+                    desk_brief_scroll(mut s, dir * step)
+                },
+                .RepoBrowse => desk_repo_move(mut s, dir * DUI_REPO_WINDOW_ROWS.to_i64()),
+                .RepoFile => desk_repo_move(mut s, dir * DUI_REPO_FILE_ROWS.to_i64()),
+                _ => (),
+            }
+        },
+    }
+}
+
+fn desk_pane_jump(mut s: DState, top: bool) {
+    match s.pane {
+        .Sidebar => {
+            let n = dui_sidebar_actions(s).len()
+            if n > 0u64 {
+                s.sidebar_sel = if top { 0u64 } else { n - 1u64 }
+                desk_sidebar_ensure_visible(mut s)
+            }
+        },
+        .Feed => {
+            let n = s.ui.visible.len()
+            if n > 0u64 {
+                if top { select_index(mut s.ui, 0u64) } else { select_index(mut s.ui, n - 1u64) }
+                desk_feed_clamp(mut s)
+            }
+        },
+        .Reader => {
+            match s.ui.mode {
+                .Reader => desk_reader_jump(mut s, top),
+                .Brief => desk_brief_jump(mut s, top),
+                .RepoBrowse => desk_repo_jump(mut s, top),
+                .RepoFile => desk_repo_jump(mut s, top),
+                _ => (),
+            }
+        },
+    }
+}
+
+fn desk_pane_activate(mut s: DState, db_tx: std.sync.Sink<DbCmd>, fetch_tx: std.sync.Sink<FetchCmd>) needs { std.sys.Clock } {
+    match s.pane {
+        .Sidebar => desk_sidebar_activate(mut s),
+        .Feed => {
+            let .Some(id) = s.ui.selected_id else {
+                set_status(mut s.ui, "No story selected", Tone.Warning)
+                return
+            }
+            desk_select_and_open(mut s, id, db_tx, fetch_tx)
+        },
+        .Reader => {
+            if s.ui.mode == Mode.RepoBrowse {
+                let entries = dui_repo_entries(s)
+                let sel = s.ui.repo.sel
+                if sel < entries.len() {
+                    let e = entries[sel]
+                    let is_dir = e.kind == "dir"
+                    desk_repo_open_entry(mut s, e.path.clone(), is_dir, fetch_tx)
+                }
+            }
+        },
+    }
+}
+
+fn desk_toggle_source(mut s: DState, source_id: str, fetch_tx: std.sync.Sink<FetchCmd>) needs { std.sys.Fs } {
+    let old = match desk_source_enabled(s.cfg.clone(), source_id.clone()) {
+        .Some(v) => v,
+        .None => {
+            s.source_notice = "Unknown source: ${source_id}".clone()
+            s.source_notice_ok = false
+            set_status(mut s.ui, "Could not update source: unknown source ${source_id}", Tone.Error)
+            return
+        },
+    }
+    let next = !old
+    match persist_source_flag(s.ui.config_path.clone(), source_id.clone(), next) {
+        .Ok(_) => {
+            s.cfg = desk_apply_source_flag(s.cfg.clone(), source_id.clone(), next)
+            let label = desk_source_title(source_id.clone())
+            let state_txt = if next { "enabled".clone() } else { "disabled".clone() }
+            s.source_notice = "${label} ${state_txt} — refreshing".clone()
+            s.source_notice_ok = true
+            s.ui.refresh_running = true
+            set_status(mut s.ui, "Sources updated — refreshing…", Tone.Info)
+            let _ = fetch_tx.send(FetchCmd.UpdateConfig { cfg: s.cfg.clone() })
+            let _ = fetch_tx.send(FetchCmd.Refresh)
+        },
+        .Err(e) => {
+            let label = desk_source_title(source_id.clone())
+            s.source_notice = "Could not save ${label}: ${e.message}".clone()
+            s.source_notice_ok = false
+            set_status(mut s.ui, "Could not save source setting: ${e.message}", Tone.Error)
+        },
+    }
+}
+
+fn desk_add_suggested_feed(mut s: DState, id: str, fetch_tx: std.sync.Sink<FetchCmd>) needs { std.sys.Fs } {
+    let preset = match find_suggested_feed(id.clone()) {
+        .Some(p) => p,
+        .None => {
+            s.source_notice = "Unknown suggested feed: ${id}".clone()
+            s.source_notice_ok = false
+            set_status(mut s.ui, "Could not add suggested feed: unknown id ${id}", Tone.Error)
+            return
+        },
+    }
+    if feed_url_present(s.cfg.rss_feeds.clone(), preset.url.clone()) {
+        s.source_notice = "Already added: ${preset.name}".clone()
+        s.source_notice_ok = true
+        set_status(mut s.ui, "Already added: ${preset.name}", Tone.Info)
+        return
+    }
+    match persist_add_rss_feed(s.ui.config_path.clone(), preset.name.clone(), preset.url.clone()) {
+        .Ok(_) => {
+            s.cfg.rss_feeds.push(RssFeed { name: preset.name.clone(), url: preset.url.clone() })
+            s.cfg.rss = true
+            s.source_notice = "Added ${preset.name} — refreshing…".clone()
+            s.source_notice_ok = true
+            s.ui.refresh_running = true
+            set_status(mut s.ui, "Added ${preset.name} — refreshing…", Tone.Info)
+            let _ = fetch_tx.send(FetchCmd.UpdateConfig { cfg: s.cfg.clone() })
+            let _ = fetch_tx.send(FetchCmd.Refresh)
+        },
+        .Err(e) => {
+            s.source_notice = e.message.clone()
+            s.source_notice_ok = false
+            set_status(mut s.ui, "Could not add feed: ${e.message}", Tone.Error)
+        },
+    }
+}
+
+fn desk_set_theme(mut s: DState, theme: str) needs { std.sys.Fs } {
+    let raw = std.text.lower(theme.trim())
+    let chosen = if raw.is_empty() { DEFAULT_THEME.clone() } else { raw }
+    if !theme_allowed(chosen.clone()) {
+        set_status(mut s.ui, "Unknown theme: ${theme}", Tone.Error)
+        return
+    }
+    match persist_theme(s.ui.config_path.clone(), chosen.clone()) {
+        .Ok(_) => {
+            s.blood_mode = false
+            s.theme = chosen.clone()
+            s.cfg.theme = chosen.clone()
+            let label = theme_display_name(chosen.clone())
+            set_status(mut s.ui, "Theme: ${label}", Tone.Info)
+        },
+        .Err(e) => {
+            set_status(mut s.ui, "Could not save theme: ${e.message}", Tone.Error)
+        },
+    }
+}
+
+fn desk_modal_visible_rows(s: DState) -> u64 {
+    match s.modal {
+        .Sources => return dui_sources_modal_visible_rows(),
+        .Themes => return dui_themes_visible_rows(),
+        _ => return 1u64,
+    }
+}
+
+fn desk_modal_count(s: DState) -> u64 {
+    match s.modal {
+        .Sources => return dui_sources_modal_actions(),
+        .Themes => return dui_theme_ids().len(),
+        _ => return 0u64,
+    }
+}
+
+fn desk_modal_row_of(s: DState, sel: u64) -> u64 {
+    match s.modal {
+        .Sources => return dui_sources_modal_action_row(sel),
+        .Themes => return sel,
+        _ => return 0u64,
+    }
+}
+
+fn desk_modal_total_rows(s: DState) -> u64 {
+    match s.modal {
+        .Sources => return dui_sources_modal_rows(s),
+        .Themes => return dui_theme_ids().len(),
+        _ => return 0u64,
+    }
+}
+
+fn desk_modal_ensure_visible(mut s: DState) {
+    let total = desk_modal_total_rows(s)
+    if total == 0u64 { s.modal_offset = 0u64; return }
+    let visible = desk_modal_visible_rows(s)
+    let max_off = if total > visible { total - visible } else { 0u64 }
+    if s.modal_offset > max_off { s.modal_offset = max_off }
+    let row = desk_modal_row_of(s, s.modal_sel)
+    if row < s.modal_offset { s.modal_offset = row }
+    if row >= s.modal_offset + visible { s.modal_offset = row - visible + 1u64 }
+    if s.modal_offset > max_off { s.modal_offset = max_off }
+}
+
+fn desk_modal_move(mut s: DState, delta: i64) {
+    let count = desk_modal_count(s)
+    if count == 0u64 { return }
+    s.modal_sel = desk_clamp_offset(s.modal_sel, delta, count - 1u64)
+    desk_modal_ensure_visible(mut s)
+}
+
+fn desk_modal_jump(mut s: DState, top: bool) {
+    let count = desk_modal_count(s)
+    if count == 0u64 { return }
+    s.modal_sel = if top { 0u64 } else { count - 1u64 }
+    let total = desk_modal_total_rows(s)
+    let visible = desk_modal_visible_rows(s)
+    let max_off = if total > visible { total - visible } else { 0u64 }
+    s.modal_offset = if top { 0u64 } else { max_off }
+    desk_modal_ensure_visible(mut s)
+}
+
+fn desk_modal_activate(mut s: DState, fetch_tx: std.sync.Sink<FetchCmd>) needs { std.sys.Fs } {
+    match s.modal {
+        .Sources => {
+            let builtins = dui_builtin_sources()
+            if s.modal_sel < builtins.len() {
+                desk_toggle_source(mut s, builtins[s.modal_sel].clone(), fetch_tx)
+            } else {
+                let presets = suggested_feeds()
+                let pi = s.modal_sel - builtins.len()
+                if pi < presets.len() {
+                    desk_add_suggested_feed(mut s, presets[pi].id.clone(), fetch_tx)
+                }
+            }
+        },
+        .Themes => {
+            let ids = dui_theme_ids()
+            if s.modal_sel < ids.len() {
+                desk_set_theme(mut s, ids[s.modal_sel].clone())
+            }
+        },
+        _ => (),
+    }
+}
+
+fn desk_wheel_apply(mut s: DState, pane: DeskPane, delta: i64) {
+    if delta == 0i64 { return }
+    match pane {
+        .Sidebar => {
+            let total = dui_sidebar_scroll_rows(s)
+            let visible = dui_sidebar_visible_rows(s.window_h)
+            let max_off = if total > visible { total - visible } else { 0u64 }
+            s.sidebar_offset = desk_clamp_offset(s.sidebar_offset, delta, max_off)
+        },
+        .Feed => {
+            let n = s.ui.visible.len()
+            let rows = dui_feed_visible_rows(s.window_h)
+            let max_off = if n > rows { n - rows } else { 0u64 }
+            s.feed_offset = desk_clamp_offset(s.feed_offset, delta, max_off)
+        },
+        .Reader => {
+            match s.ui.mode {
+                .Reader => desk_reader_scroll(mut s, delta),
+                .Brief => desk_brief_scroll(mut s, delta),
+                .RepoBrowse => {
+                    let n = dui_repo_entries(s).len()
+                    let max_off = if n > DUI_REPO_WINDOW_ROWS { n - DUI_REPO_WINDOW_ROWS } else { 0u64 }
+                    s.ui.repo.offset = desk_clamp_offset(s.ui.repo.offset, delta, max_off)
+                },
+                .RepoFile => {
+                    let n = dui_repo_file_lines(s.ui.repo).len()
+                    let max_off = if n > DUI_REPO_FILE_ROWS { n - DUI_REPO_FILE_ROWS } else { 0u64 }
+                    s.ui.repo.file_offset = desk_clamp_offset(s.ui.repo.file_offset, delta, max_off)
+                },
+                _ => (),
+            }
+        },
+    }
+}
+
+pub fn desktop_update(mut s: DState, move msg: DMsg, mut cmds: ui.Cmds<DMsg>, db_tx: std.sync.Sink<DbCmd>, fetch_tx: std.sync.Sink<FetchCmd>, ai_tx: std.sync.Sink<AiCmd>, inbox: std.sync.Channel<Msg>) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    s.ui.now = wall_secs()
+    match move msg {
+        .Poll => {
+            let was_refresh = s.ui.refresh_running
+            let was_ai = s.ui.ai_running
+            let was_brief = s.ui.brief_loading
+            let was_reader = s.ui.reader_loading
+            let notified = false
+            s.drop_forward = drop_cycle_forward(wall_ms())
+            while true {
+                let got = inbox.try_recv()
+                match move got {
+                    .Ok(msg) => {
+                        let owned: Msg = msg.clone()
+                        match move owned {
+                            .NativeImage { id, url, image, error } => {
+                                desk_handle_native_image(mut s, id, url, image, error)
+                            },
+                            .Article { id, text, error } => {
+                                s.excerpt_pending = without_id(s.excerpt_pending.clone(), id)
+                                let _ = ui_handle_msg(mut s.ui, Msg.Article { id, text, error }, db_tx, fetch_tx, ai_tx)
+                            },
+                            .Items { items } => {
+                                let old_count = s.ui.items.len()
+                                let arrived = items.len()
+                                let fresh = Vec.new<u64>()
+                                if old_count > 0u64 {
+                                    for ni in 0..items.len() {
+                                        let id = items[ni].item.id
+                                        let known = false
+                                        for oi in 0..s.ui.items.len() {
+                                            if s.ui.items[oi].item.id == id {
+                                                known = true
+                                                break
+                                            }
+                                        }
+                                        if !known { fresh.push(id) }
+                                    }
+                                }
+                                let fresh_count = fresh.len()
+                                let _ = ui_handle_msg(mut s.ui, Msg.Items { items }, db_tx, fetch_tx, ai_tx)
+                                if old_count == 0u64 && arrived > 0u64 {
+                                    let seq = desk_notify(mut s, "Stories loaded", "${arrived} stories ready", Tone.Info)
+                                    cmds.after(std.time.millis(NOTIFY_TTL_MS), DMsg.ToastExpire { seq })
+                                    notified = true
+                                } else if fresh_count > 0u64 {
+                                    let lead = if index_of_item(s.ui, fresh[0]) is .Some(ix) { s.ui.items[ix].item.title.clone() } else { "".clone() }
+                                    let detail = if fresh_count == 1u64 {
+                                        lead
+                                    } else if !lead.is_empty() {
+                                        "${lead} + ${fresh_count - 1u64} more"
+                                    } else {
+                                        "${fresh_count} stories"
+                                    }
+                                    let title = if fresh_count == 1u64 { "New story" } else { "${fresh_count} new stories" }
+                                    s.new_ids = fresh
+                                    s.new_until = s.ui.now + NEW_STORY_BADGE_SECS
+                                    let seq = desk_notify(mut s, title, detail, Tone.Info)
+                                    cmds.after(std.time.millis(NOTIFY_TTL_MS), DMsg.ToastExpire { seq })
+                                    notified = true
+                                }
+                            },
+                            other => {
+                                let _ = ui_handle_msg(mut s.ui, move other, db_tx, fetch_tx, ai_tx)
+                            },
+                        }
+                    },
+                    .Err(.Empty) => break,
+                    .Err(.Closed) => break,
+                }
+            }
+            s.ui.now = wall_secs()
+            desk_stabilize_order(mut s)
+            desk_prefetch_excerpts(mut s, fetch_tx)
+            desk_expire_new_ids(mut s)
+            if !notified && was_reader && !s.ui.reader_loading && s.ui.mode == Mode.Reader {
+                let title = match s.ui.reader_item {
+                    .Some(rid) => match index_of_item(s.ui, rid) {
+                        .Some(ix) => s.ui.items[ix].item.title.clone(),
+                        .None => "Article ready".clone(),
+                    },
+                    .None => "Article ready".clone(),
+                }
+                if s.ui.reader_error.is_empty() {
+                    let seq = desk_notify(mut s, "Article loaded", title, Tone.Success)
+                    cmds.after(std.time.millis(NOTIFY_TTL_MS), DMsg.ToastExpire { seq })
+                } else {
+                    let seq = desk_notify(mut s, "Could not load article", s.ui.reader_error.clone(), Tone.Error)
+                    cmds.after(std.time.millis(NOTIFY_TTL_MS), DMsg.ToastExpire { seq })
+                }
+                notified = true
+            }
+            if !notified && was_brief && !s.ui.brief_loading {
+                let day = if s.ui.brief_day.is_empty() { "Today".clone() } else { s.ui.brief_day.clone() }
+                let (title, tone) = if s.ui.status_tone == Tone.Error { ("Could not write brief".clone(), Tone.Error) } else { ("Daily brief ready".clone(), Tone.Success) }
+                let detail = if s.ui.status_tone == Tone.Error { s.ui.status.clone() } else { day }
+                let seq = desk_notify(mut s, title, detail, tone)
+                cmds.after(std.time.millis(NOTIFY_TTL_MS), DMsg.ToastExpire { seq })
+                notified = true
+            }
+            if !notified && was_ai && !s.ui.ai_running && !was_brief {
+                if s.ui.status_tone == Tone.Error {
+                    let seq = desk_notify(mut s, "AI request failed", s.ui.status.clone(), Tone.Error)
+                    cmds.after(std.time.millis(NOTIFY_TTL_MS), DMsg.ToastExpire { seq })
+                } else if !s.ui.status.is_empty() {
+                    let seq = desk_notify(mut s, "AI summary ready", s.ui.status.clone(), Tone.Success)
+                    cmds.after(std.time.millis(NOTIFY_TTL_MS), DMsg.ToastExpire { seq })
+                }
+                notified = true
+            }
+            if !notified && was_refresh && !s.ui.refresh_running {
+                let errs = error_status_count(s.ui)
+                if errs > 0u64 {
+                    let detail = if errs == 1u64 { "1 source error — open Sources for details" } else { "${errs} source errors — open Sources for details" }
+                    let seq = desk_notify(mut s, "Feeds refreshed", detail, Tone.Warning)
+                    cmds.after(std.time.millis(NOTIFY_TTL_MS), DMsg.ToastExpire { seq })
+                } else {
+                    let detail = "${s.ui.items.len()} stories up to date"
+                    let seq = desk_notify(mut s, "Feeds refreshed", detail, Tone.Success)
+                    cmds.after(std.time.millis(NOTIFY_TTL_MS), DMsg.ToastExpire { seq })
+                }
+            }
+            if s.ui.mode == Mode.Brief && !s.ui.brief_text.is_empty() && !s.ui.brief_loading {
+                if s.ui.status.is_empty() || s.ui.status.starts_with("Loading today's brief") || s.ui.status.starts_with("Writing daily brief") {
+                    set_status(mut s.ui, "Daily brief ready", Tone.Success)
+                }
+            }
+            flush_llm_settings(mut s.ui)
+        },
+        .Filter { f } => {
+            s.ui.filter = f
+            desk_apply_filters(mut s)
+        },
+        .FilterSource { source } => {
+            s.source_filter = source
+            desk_apply_filters(mut s)
+        },
+        .FilterTopic { topic } => {
+            s.topic_filter = topic
+            desk_apply_filters(mut s)
+        },
+        .ClearFilters => {
+            s.source_filter = ""
+            s.topic_filter = ""
+            desk_apply_filters(mut s)
+        },
+        .SearchChanged { text } => {
+            s.ui.query = text
+            s.ui.search_cursor = s.ui.query.len()
+            desk_apply_filters(mut s)
+        },
+        .ToggleSource { source_id } => {
+            desk_toggle_source(mut s, source_id, fetch_tx)
+        },
+        .AddFeedName { text } => {
+            s.add_feed_name = text
+        },
+        .AddFeedUrl { text } => {
+            s.add_feed_url = text
+        },
+        .AddFeed => {
+            let trimmed_name = s.add_feed_name.trim()
+            let trimmed_url = s.add_feed_url.trim()
+            let name = if trimmed_name.is_empty() { desk_feed_name_from_url(trimmed_url.clone()) } else { trimmed_name.clone() }
+            let lower_name = std.text.lower(name.clone())
+            let duplicate = feed_url_present(s.cfg.rss_feeds.clone(), trimmed_url.clone())
+            for f in s.cfg.rss_feeds {
+                if std.text.lower(f.name.trim()) == lower_name {
+                    duplicate = true
+                }
+            }
+            if duplicate {
+                s.source_notice = "Already added: ${name}".clone()
+                s.source_notice_ok = true
+                set_status(mut s.ui, "Already added: ${name}", Tone.Info)
+                return
+            }
+            match persist_add_rss_feed(s.ui.config_path.clone(), name.clone(), trimmed_url.clone()) {
+                .Ok(_) => {
+                    s.cfg.rss_feeds.push(RssFeed { name: name.clone(), url: trimmed_url.clone() })
+                    s.cfg.rss = true
+                    s.add_feed_name = ""
+                    s.add_feed_url = ""
+                    s.source_notice = "Added RSS feed: ${name}".clone()
+                    s.source_notice_ok = true
+                    s.ui.refresh_running = true
+                    set_status(mut s.ui, "Added RSS feed: ${name} — refreshing…", Tone.Info)
+                    let _ = fetch_tx.send(FetchCmd.UpdateConfig { cfg: s.cfg.clone() })
+                    let _ = fetch_tx.send(FetchCmd.Refresh)
+                },
+                .Err(e) => {
+                    s.source_notice = e.message.clone()
+                    s.source_notice_ok = false
+                    set_status(mut s.ui, "Could not add feed: ${e.message}", Tone.Error)
+                },
+            }
+        },
+        .AddSuggestedFeed { id } => {
+            desk_add_suggested_feed(mut s, id, fetch_tx)
+        },
+        .XCompliance => {
+            if !s.cfg.x.enabled {
+                s.source_notice = "Enable X before checking compliance".clone()
+                s.source_notice_ok = false
+                set_status(mut s.ui, "Enable X first to check deletions", Tone.Warning)
+                return
+            }
+            s.source_notice = "Checking X compliance…".clone()
+            s.source_notice_ok = true
+            set_status(mut s.ui, "Checking X compliance…", Tone.Info)
+            let _ = fetch_tx.send(FetchCmd.XCompliance)
+        },
+        .Select { id } => {
+            desk_select_and_open(mut s, id, db_tx, fetch_tx)
+        },
+        .Move { delta } => {
+            move_selection(mut s.ui, delta)
+            desk_feed_clamp(mut s)
+        },
+        .FocusPane { pane } => {
+            desk_focus_pane(mut s, pane, db_tx, fetch_tx)
+        },
+        .PaneCycle { delta } => {
+            let cur = desk_pane_index(s.pane)
+            let next_ix = std.num.clamp(cur + delta, 0i64, 2i64)
+            desk_focus_pane(mut s, desk_pane_at(next_ix), db_tx, fetch_tx)
+        },
+        .PaneMove { delta } => {
+            desk_pane_move(mut s, delta)
+        },
+        .PanePage { dir } => {
+            desk_pane_page(mut s, dir)
+        },
+        .PaneJump { to } => {
+            desk_pane_jump(mut s, to == 0i64)
+        },
+        .PaneActivate => {
+            desk_pane_activate(mut s, db_tx, fetch_tx)
+        },
+        .ModalMove { delta } => {
+            desk_modal_move(mut s, delta)
+        },
+        .ModalPage { dir } => {
+            let step = desk_modal_visible_rows(s).to_i64()
+            desk_modal_move(mut s, dir * step)
+        },
+        .ModalJump { to } => {
+            desk_modal_jump(mut s, to == 0i64)
+        },
+        .ModalActivate => {
+            desk_modal_activate(mut s, fetch_tx)
+        },
+        .WheelScroll { pane, delta } => {
+            desk_wheel_apply(mut s, pane, delta)
+        },
+        .WheelDelta { pane, dy } => {
+            if !std.f32.is_finite(dy) || dy == 0.0 { return }
+            s.wheel_accum += dy
+            let raw = (s.wheel_accum / WHEEL_POINTS_PER_STEP).to_i64()
+            if raw == 0i64 { return }
+            let capped = if raw > 4i64 { 4i64 } else if raw < -4i64 { -4i64 } else { raw }
+            s.wheel_accum -= raw.to_f32() * WHEEL_POINTS_PER_STEP
+            if s.wheel_accum.abs() > 200.0 { s.wheel_accum = 0.0 }
+            desk_wheel_apply(mut s, pane, capped)
+        },
+        .ModalWheel { dy } => {
+            if !std.f32.is_finite(dy) || dy == 0.0 { return }
+            s.modal_wheel_accum += dy
+            let raw = (s.modal_wheel_accum / WHEEL_POINTS_PER_STEP).to_i64()
+            if raw == 0i64 { return }
+            let capped = if raw > 3i64 { 3i64 } else if raw < -3i64 { -3i64 } else { raw }
+            s.modal_wheel_accum -= raw.to_f32() * WHEEL_POINTS_PER_STEP
+            if s.modal_wheel_accum.abs() > 200.0 { s.modal_wheel_accum = 0.0 }
+            desk_modal_move(mut s, capped)
+        },
+        .Refresh => {
+            if s.ui.refresh_running {
+                set_status(mut s.ui, "Already refreshing", Tone.Warning)
+            } else {
+                s.ui.refresh_running = true
+                set_status(mut s.ui, "Refreshing feeds…", Tone.Info)
+                let _ = fetch_tx.send(FetchCmd.Refresh)
+            }
+        },
+        .Summarize { regenerate } => {
+            desk_request_summary(mut s, regenerate, db_tx, fetch_tx, ai_tx)
+        },
+        .Brief => {
+            desk_request_brief(mut s, db_tx, ai_tx)
+            if s.ui.brief_loading || s.ui.brief_requested || s.ui.mode == Mode.Brief {
+                s.pane = DeskPane.Reader
+            }
+        },
+        .BackFeed => {
+            if s.ui.mode == Mode.Reader {
+                s.ui.reader_offset = 0u64
+                s.ui.reader_loading = false
+                s.ui.reader_error = "".clone()
+                s.ui.reader_image_hidden = false
+                s.ui.mode = Mode.Feed
+            } else if s.ui.mode == Mode.RepoFile {
+                s.ui.repo.file_loading = false
+                s.ui.mode = Mode.RepoBrowse
+            } else if s.ui.mode == Mode.RepoBrowse {
+                s.ui.repo.loading = false
+                s.ui.mode = s.ui.repo.return_mode
+            } else {
+                s.ui.mode = Mode.Feed
+                s.ui.brief_offset = 0u64
+            }
+            if s.ui.mode == Mode.Feed { s.pane = DeskPane.Feed }
+            set_status(mut s.ui, "", Tone.Normal)
+        },
+        .ToggleStar => {
+            if desk_current_id(s) is .Some(id) {
+                let _ = db_tx.send(DbCmd.ToggleStar { id })
+            }
+        },
+        .SaveNote => {
+            if s.ui.mode == Mode.Brief {
+                if s.ui.brief_text.is_empty() {
+                    set_status(mut s.ui, "No brief to save — press B in the feed first", Tone.Warning)
+                } else {
+                    let day = if s.ui.brief_day.is_empty() { today_utc_day(s.ui.now) } else { s.ui.brief_day.clone() }
+                    let provider = if s.ui.brief_provider.is_empty() { current_provider_id(s.ui) } else { s.ui.brief_provider.clone() }
+                    set_status(mut s.ui, "Saving brief to Obsidian vault…", Tone.Info)
+                    let _ = db_tx.send(DbCmd.SaveBrief { day, provider, text: s.ui.brief_text.clone() })
+                }
+            } else if desk_current_id(s) is .Some(id) {
+                set_status(mut s.ui, "Saving note to Obsidian vault…", Tone.Info)
+                let _ = db_tx.send(DbCmd.Save { id })
+            }
+        },
+        .DeleteAsk => {
+            if desk_current_id(s) is .Some(id) {
+                s.confirm_id = .Some(id)
+                s.modal = DeskModal.DeleteConfirm
+            }
+        },
+        .DeleteConfirm => {
+            let id_opt = s.confirm_id
+            s.confirm_id = .None
+            s.modal = DeskModal.None
+            if id_opt is .Some(id) {
+                if s.ui.reader_item == .Some(id) {
+                    s.ui.reader_item = .None
+                    s.ui.reader_error = "".clone()
+                    s.ui.reader_loading = false
+                }
+                s.ui.mode = Mode.Feed
+                s.pane = DeskPane.Feed
+                let _ = db_tx.send(DbCmd.Delete { id })
+            }
+        },
+        .DeleteCancel => {
+            s.confirm_id = .None
+            s.modal = DeskModal.None
+        },
+        .OpenUrl => {
+            let .Some(id) = desk_current_id(s) else { return }
+            let .Some(ix) = index_of_item(s.ui, id) else { return }
+            let url = s.ui.items[ix].item.url.clone()
+            if url.is_empty() { return }
+            let _ = fetch_tx.send(FetchCmd.OpenUrl { url })
+            set_status(mut s.ui, "Opening in browser…", Tone.Info)
+        },
+        .ReloadArticle => {
+            if s.ui.reader_item is .Some(id) {
+                s.ui.reader_loading = true
+                s.ui.reader_error = "".clone()
+                s.native_image = NativeImage {}
+                s.native_image_loading = true
+                s.native_image_error = "".clone()
+                s.native_image_upload_pending = false
+                let _ = fetch_tx.send(FetchCmd.ReloadArticle { id })
+                let _ = fetch_tx.send(FetchCmd.LoadNativeImage { id, max_w: NATIVE_IMAGE_MAX_W, max_h: NATIVE_IMAGE_MAX_H })
+            }
+        },
+        .OpenHelp => { s.modal = DeskModal.Help },
+        .OpenThemes => {
+            s.modal = DeskModal.Themes
+            let ids = dui_theme_ids()
+            let active = if s.blood_mode { "blood".clone() } else if theme_allowed(s.theme.clone()) { s.theme.clone() } else { "default".clone() }
+            s.modal_sel = 0u64
+            for i in 0..ids.len() {
+                if ids[i] == active { s.modal_sel = i }
+            }
+            desk_modal_ensure_visible(mut s)
+        },
+        .ThemeSet { theme } => {
+            desk_set_theme(mut s, theme)
+        },
+        .EggClick => {
+            if s.egg_clicks < 4u8 {
+                s.egg_clicks += 1u8
+            } else {
+                s.egg_clicks = 0u8
+                s.blood_mode = !s.blood_mode
+                s.modal = DeskModal.Egg
+            }
+        },
+        .EggTrigger => {
+            s.egg_clicks = 0u8
+            s.blood_mode = true
+            s.modal = DeskModal.Egg
+        },
+        .EggKeep => {
+            s.modal = DeskModal.None
+        },
+        .ToastDismiss => {
+            s.toast_title = "".clone()
+            s.toast_detail = "".clone()
+        },
+        .ToastExpire { seq } => {
+            if seq == s.toast_seq {
+                s.toast_title = "".clone()
+                s.toast_detail = "".clone()
+            }
+        },
+        .EggNormal => {
+            s.blood_mode = false
+            s.modal = DeskModal.None
+            set_status(mut s.ui, "Back to normal theme", Tone.Normal)
+        },
+        .FocusSearch => {
+            cmds.focus(ui.key("root").child("app").child("header_wrap").child("header").child("search"))
+        },
+        .OpenAccounts => {
+            desk_ensure_opencode_info(mut s)
+            s.modal = DeskModal.Accounts
+        },
+        .OpenTokens => {
+            s.modal = DeskModal.Tokens
+            s.token_edit_key = ""
+            s.token_input = ""
+            s.token_notice = ""
+            s.token_notice_ok = true
+            desk_token_presence(mut s)
+        },
+        .OpenSources => {
+            s.modal = DeskModal.Sources
+            if s.modal_sel >= dui_sources_modal_actions() { s.modal_sel = 0u64 }
+            s.modal_offset = 0u64
+            s.source_notice = ""
+            desk_modal_ensure_visible(mut s)
+        },
+        .TokenEditStart { name } => {
+            if !secret_key_allowed(name.clone()) {
+                s.token_notice = "Unknown credential: ${name}".clone()
+                s.token_notice_ok = false
+                return
+            }
+            s.token_edit_key = name
+            s.token_input = ""
+            s.token_notice = ""
+            s.token_notice_ok = true
+        },
+        .TokenInput { text } => {
+            s.token_input = text
+        },
+        .TokenCancel => {
+            s.token_edit_key = ""
+            s.token_input = ""
+            s.token_notice = ""
+            s.token_notice_ok = true
+        },
+        .TokenSave => {
+            if s.token_edit_key.is_empty() { return }
+            let name = s.token_edit_key.clone()
+            let value = s.token_input.trim()
+            if value.is_empty() {
+                s.token_notice = "Enter a token value, or cancel".clone()
+                s.token_notice_ok = false
+                return
+            }
+            match persist_secret(s.secrets_path.clone(), name.clone(), value) {
+                .Ok(_) => {
+                    s.token_edit_key = ""
+                    s.token_input = ""
+                    desk_token_presence(mut s)
+                    match load_secrets(s.secrets_path.clone()) {
+                        .Ok(loaded) => {
+                            let _ = fetch_tx.send(FetchCmd.UpdateSecrets { secrets: loaded })
+                        },
+                        .Err(e) => {
+                            s.token_notice = "Saved ${name}, but could not reload credentials: ${e.message}".clone()
+                            s.token_notice_ok = false
+                            set_status(mut s.ui, "Saved ${name}; credential reload failed", Tone.Error)
+                            return
+                        },
+                    }
+                    if secret_env_present(name.clone()) {
+                        s.token_notice = "Saved ${name} to the private file — the environment variable overrides it".clone()
+                    } else {
+                        s.token_notice = "Saved ${name} — press Refresh to use it".clone()
+                    }
+                    s.token_notice_ok = true
+                    set_status(mut s.ui, "Saved ${name}", Tone.Success)
+                },
+                .Err(e) => {
+                    s.token_notice = "Could not save ${name}: ${e.message}".clone()
+                    s.token_notice_ok = false
+                },
+            }
+        },
+        .TokenClear { name } => {
+            if !secret_key_allowed(name.clone()) {
+                s.token_notice = "Unknown credential: ${name}".clone()
+                s.token_notice_ok = false
+                return
+            }
+            match persist_secret(s.secrets_path.clone(), name.clone(), "".clone()) {
+                .Ok(_) => {
+                    if s.token_edit_key == name {
+                        s.token_edit_key = ""
+                        s.token_input = ""
+                    }
+                    desk_token_presence(mut s)
+                    match load_secrets(s.secrets_path.clone()) {
+                        .Ok(loaded) => {
+                            let _ = fetch_tx.send(FetchCmd.UpdateSecrets { secrets: loaded })
+                        },
+                        .Err(e) => {
+                            s.token_notice = "Cleared ${name}, but could not reload credentials: ${e.message}".clone()
+                            s.token_notice_ok = false
+                            set_status(mut s.ui, "Cleared ${name}; credential reload failed", Tone.Error)
+                            return
+                        },
+                    }
+                    if secret_env_present(name.clone()) {
+                        s.token_notice = "Cleared ${name} from the file — the environment variable still overrides it".clone()
+                    } else {
+                        s.token_notice = "Cleared ${name} from the private file".clone()
+                    }
+                    s.token_notice_ok = true
+                    set_status(mut s.ui, "Cleared ${name}", Tone.Normal)
+                },
+                .Err(e) => {
+                    s.token_notice = "Could not clear ${name}: ${e.message}".clone()
+                    s.token_notice_ok = false
+                },
+            }
+        },
+        .CloseModal => {
+            s.modal = DeskModal.None
+            s.confirm_id = .None
+            s.source_notice = ""
+            s.token_edit_key = ""
+            s.token_input = ""
+            s.token_notice = ""
+            s.token_notice_ok = true
+        },
+        .ProviderSet { ix } => {
+            if ix < s.ui.providers.len() && s.ui.providers[ix].available {
+                s.ui.provider_ix = ix
+                s.ui.llm_dirty = true
+                let label = s.ui.providers[ix].label.clone()
+                desk_ensure_opencode_info(mut s)
+                set_status(mut s.ui, "Provider: ${label}", Tone.Info)
+                flush_llm_settings(mut s.ui)
+            } else {
+                set_status(mut s.ui, "That AI CLI is not installed", Tone.Warning)
+            }
+        },
+        .ModelSet { provider, model } => {
+            let trimmed = model.trim()
+            if trimmed.is_empty() {
+                let _ = s.ui.models.remove(provider.clone())
+                set_status(mut s.ui, "${provider_label(provider)} model: CLI default", Tone.Info)
+            } else {
+                s.ui.models.insert(provider.clone(), trimmed.clone())
+                set_status(mut s.ui, "${provider_label(provider)} model: ${trimmed}", Tone.Info)
+            }
+            s.ui.llm_dirty = true
+            flush_llm_settings(mut s.ui)
+        },
+        .AccountSwitch { integration, credential } => {
+            let _ = ai_tx.send(AiCmd.SwitchAccount { integration, credential })
+            set_status(mut s.ui, "Switching OpenCode account…", Tone.Info)
+        },
+        .OpenRepo => {
+            desk_open_repo(mut s, fetch_tx)
+        },
+        .RepoEntry { path, is_dir } => {
+            desk_repo_open_entry(mut s, path, is_dir, fetch_tx)
+        },
+        .RepoUp => {
+            if s.ui.repo.repo.is_empty() { return }
+            if s.ui.mode == Mode.RepoFile {
+                s.ui.repo.file_loading = false
+                s.ui.mode = Mode.RepoBrowse
+            } else if s.ui.repo.dir.is_empty() {
+                s.ui.repo.loading = false
+                s.ui.mode = s.ui.repo.return_mode
+            } else {
+                s.ui.repo.dir = desk_repo_parent(s.ui.repo.dir.clone())
+                s.ui.mode = Mode.RepoBrowse
+                s.ui.repo.sel = 0u64
+                s.ui.repo.offset = 0u64
+                desk_repo_rebuild(mut s)
+            }
+        },
+        .RepoReload => {
+            if !s.ui.repo.repo.is_empty() {
+                if s.ui.mode == Mode.RepoFile && !s.ui.repo.file_path.is_empty() {
+                    s.ui.repo.file_loading = true
+                    s.ui.repo.file_error = "".clone()
+                    let _ = fetch_tx.send(FetchCmd.LoadRepoFile { repo: s.ui.repo.repo.clone(), path: s.ui.repo.file_path.clone(), branch: s.ui.repo.branch.clone() })
+                } else {
+                    s.ui.repo.loading = true
+                    s.ui.repo.error = "".clone()
+                    s.ui.mode = Mode.RepoBrowse
+                    let _ = fetch_tx.send(FetchCmd.LoadRepo { repo: s.ui.repo.repo.clone() })
+                }
+            }
+        },
+        .Quit => {
+            cmds.quit()
+        },
+    }
+}
+
+fn desk_repo_parent(path: str) -> str {
+    let end = path.len()
+    while end > 0u64 && path.byte(end - 1u64) == '/' { end -= 1u64 }
+    let i = end
+    while i > 0u64 {
+        if path.byte(i - 1u64) == '/' {
+            return path[0..i - 1u64].clone()
+        }
+        i -= 1u64
+    }
+    return "".clone()
+}
+
+fn desk_repo_entry_before(a: RepoEntry, b: RepoEntry, prefix_len: u64) -> bool {
+    let ad = a.kind == "dir"
+    let bd = b.kind == "dir"
+    if ad != bd { return ad }
+    let ap = std.text.lower(a.path[prefix_len..].clone())
+    let bp = std.text.lower(b.path[prefix_len..].clone())
+    return ap < bp
+}
+
+fn desk_repo_rebuild(mut s: DState) {
+    let out = Vec.with_capacity<RepoEntry>(32u64)
+    let dir = s.ui.repo.dir.clone()
+    for entry in s.ui.repo.tree {
+        let p = entry.path.clone()
+        if desk_repo_in_dir(p, dir.clone()) {
+            out.push(entry.clone())
+        }
+    }
+    let n = out.len()
+    let prefix_len = if dir.is_empty() { 0u64 } else { dir.len() + 1u64 }
+    let i = 1u64
+    while i < n {
+        let key = out[i].clone()
+        let j = i
+        while j > 0u64 && desk_repo_entry_before(key.clone(), out[j - 1u64].clone(), prefix_len) {
+            out[j] = out[j - 1u64].clone()
+            j -= 1u64
+        }
+        out[j] = key.clone()
+        i += 1u64
+    }
+    s.ui.repo.listing = out
+    let count = s.ui.repo.listing.len()
+    if count == 0u64 {
+        s.ui.repo.sel = 0u64
+        s.ui.repo.offset = 0u64
+    } else {
+        if s.ui.repo.sel >= count { s.ui.repo.sel = count - 1u64 }
+        if s.ui.repo.offset > s.ui.repo.sel { s.ui.repo.offset = s.ui.repo.sel }
+    }
+}
+
+fn desk_repo_in_dir(path: str, dir: str) -> bool {
+    let prefix = if dir.is_empty() { "".clone() } else { "${dir}/" }
+    if !path.starts_with(prefix) { return false }
+    let rest = path[prefix.len()..]
+    if rest.is_empty() { return false }
+    for i in 0..rest.len() {
+        if rest.byte(i) == '/' { return false }
+    }
+    return true
+}
+
+fn desktop_shell(s: DState, mut sh: ui.app.Shell<ui.app.Main, DMsg>) {
+    let _ = s
+    let spec = ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size { w: 1320.0, h: 860.0 }
+            min: .Some(ui.app.Size { w: 900.0, h: 600.0 })
+        }
+    }
+    sh.window_with(ui.app.MAIN, "bloodnews", spec)
+    sh.every("poll", std.time.millis(80), DMsg.Poll)
+}
+
+fn desk_next(mut r: ui.app.Runner<ui.app.Main, DMsg>, mut state: DState, db_tx: std.sync.Sink<DbCmd>, fetch_tx: std.sync.Sink<FetchCmd>, ai_tx: std.sync.Sink<AiCmd>, inbox: std.sync.Channel<Msg>) -> bool needs { ui.WindowHost, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if r.should_exit() { return false }
+    let clean = false
+    defer { if !clean { r.abort_turn() } }
+    let shell_retries = 0u8
+    let shell_mode = 1u8
+    let probe_slot = 0u64
+    let probe_info = ui.WindowInfo {}
+    let pump: ui.app.TurnPump<DMsg> = .Done
+    while true {
+        if shell_mode != 0u8 {
+            let mode = shell_mode
+            shell_mode = 0u8
+            if mode == 3u8 { r.sh.begin_change_probe(r.slot_id(probe_slot), probe_info) } else { r.sh.clear() }
+            desktop_shell(state, mut r.sh)
+            if mode == 1u8 {
+                r.reconcile_windows()
+                pump = r.begin_pre_shell()
+            } else if mode == 3u8 {
+                pump = r.finish_shell_change(probe_slot, probe_info)
+            }
+        }
+        match move pump {
+            .Done => {
+                if r.is_post_route() { break }
+                if r.should_exit() { clean = true; return false }
+                if r.take_shell_dirty() {
+                    if shell_retries < 4u8 {
+                        shell_retries += 1u8
+                        shell_mode = 1u8
+                        pump = .Done
+                        continue
+                    }
+                    r.wake_now()
+                }
+                if r.take_shell_then_step() {
+                    let sp = r.begin_step()
+                    if !(sp is .Done) {
+                        pump = move sp
+                        continue
+                    }
+                }
+                if r.check_quit_after_step() { clean = true; return false }
+                if r.open_count() == 0u64 { r.sample_clock() }
+                let qp = r.maybe_queue_quit()
+                if !(qp is .Done) {
+                    pump = move qp
+                    continue
+                }
+                r.reconcile_wakes()
+                r.begin_post_route()
+                pump = r.poll_and_begin_route()
+            },
+            .Draw { slot } => {
+                let leased = r.take_slot(slot)
+                if move leased is .Some(lw) {
+                    defer r.restore_slot(slot, move lw)
+                    if state.native_image_upload_pending && state.native_image.pixels.len() > 0u64 {
+                        let prev = match state.native_image_tex {
+                            .Some(old) => old,
+                            .None => ui.ImageId.none(),
+                        }
+                        let uploaded = lw.sh.replace_image(prev, state.native_image.pixels.view_of(), state.native_image.w.to_u64(), state.native_image.h.to_u64())
+                        state.native_image_upload_pending = false
+                        if uploaded.is_none() {
+                            state.native_image_tex = .None
+                            state.native_image = NativeImage {}
+                            state.native_image_error = "Could not display image".clone()
+                        } else {
+                            state.native_image_tex = .Some(uploaded)
+                            state.native_image.pixels = Vec.new<u8>()
+                        }
+                    }
+                    desktop_draw(state, mut lw.session.scene.draft)
+                }
+                pump = r.after_draw()
+            },
+            .On { slot, msg } => {
+                let sink = r.begin_on_any(slot)
+                desktop_update(mut state, move msg, mut sink, db_tx, fetch_tx, ai_tx, inbox)
+                pump = r.end_on_any(slot, move sink)
+            },
+            .ShellChange { slot, info } => {
+                probe_slot = slot
+                probe_info = info
+                state.window_w = info.w
+                state.window_h = info.h
+                desk_feed_clamp_offset(mut state)
+                desk_sidebar_clamp_offset(mut state)
+                shell_mode = 3u8
+                pump = .Done
+            },
+        }
+    }
+    clean = true
+    return !r.should_exit()
+}
+
+fn desktop_run(paths: Paths, cfg: Config, providers: Vec<ProviderInfo>, selected: str, secrets: ApiSecrets) -> u8 needs { std.sys.Stdio, sql.Db, sql.sqlite.Sqlite, std.sys.Fs, std.sys.Clock, std.sys.Process, std.tasks.Tasks, std.sys.Env, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup, http.Client, ui.WindowHost } {
+    let migrated = try {
+        migrate()?
+        true
+    } catch { _ => false }
+    if !migrated {
+        std.sys.Stdio.eprintln("bloodnews: database migration failed")
+        return 1
+    }
+    harden_private_file(paths.db_path.clone())
+    harden_private_file("${paths.db_path}-wal".clone())
+    harden_private_file("${paths.db_path}-shm".clone())
+    let state = dstate_init(paths.clone(), cfg.clone(), providers.clone(), selected.clone())
+    let wch = terminal.WakeChannel.open()
+    let waker = wch.waker()
+    let inbox = std.sync.Channel.new<Msg>(0)
+    let db_ch = std.sync.Channel.new<DbCmd>(0)
+    let fetch_ch = std.sync.Channel.new<FetchCmd>(0)
+    let ai_ch = std.sync.Channel.new<AiCmd>(0)
+    let db_tx = db_ch.sink()
+    let fetch_tx = fetch_ch.sink()
+    let ai_tx = ai_ch.sink()
+    let inbox_db = inbox.sink()
+    let inbox_fetch = inbox.sink()
+    let inbox_ai = inbox.sink()
+    let cfg_db = cfg.clone()
+    let cfg_fetch = cfg.clone()
+    let cfg_ai = cfg.clone()
+    let sandbox_dir = paths.sandbox_dir.clone()
+    let day = today_utc_day(state.ui.now)
+    let provider_id = selected.clone()
+    let child_env = clean_child_env()
+    let r = ui.app.Runner.open<ui.app.Main, DMsg>()
+    defer r.close()
+    let code = 0u8
+    scope {
+        let t_db = fork { db_worker(db_ch, inbox_db, waker, cfg_db.max_items, cfg_db.retention_days, cfg_db.vault_root, cfg_db.notes_dir, day, provider_id) }
+        let t_fetch = fork { fetch_worker(fetch_ch, inbox_fetch, waker, cfg_fetch, secrets, cfg_fetch.refresh_on_start, child_env.clone()) }
+        let t_ai = fork { ai_worker(ai_ch, inbox_ai, waker, cfg_ai.llm_timeout_seconds, sandbox_dir, cfg_ai.x.allow_ai, child_env.clone()) }
+        while desk_next(mut r, mut state, db_tx, fetch_tx, ai_tx, inbox) { }
+        std.sync.Sink.close(db_tx)
+        std.sync.Sink.close(fetch_tx)
+        std.sync.Sink.close(ai_tx)
+        std.sync.Channel.close(inbox)
+        t_db.join_ok()
+        std.tasks.Task.cancel(t_fetch)
+        std.tasks.Task.cancel(t_ai)
+        std.os.exit(code)
+    }
+    std.sync.Sink.release(move db_tx)
+    std.sync.Sink.release(move fetch_tx)
+    std.sync.Sink.release(move ai_tx)
+    std.sync.Sink.release(move inbox_db)
+    std.sync.Sink.release(move inbox_fetch)
+    std.sync.Sink.release(move inbox_ai)
+    std.sync.Channel.release(move inbox)
+    std.sync.Channel.release(move db_ch)
+    std.sync.Channel.release(move fetch_ch)
+    std.sync.Channel.release(move ai_ch)
+    terminal.WakeChannel.close(move wch)
+    return code
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, http.Client.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys } {
+        let args = std.os.args()
+        if args.contains("--version".clone()) {
+            let _ = try { std.sys.Stdio.write_out("bloodnews ${APP_VERSION}\n")?; true } catch { _ => false }
+            return 0
+        }
+        if args.contains("--help".clone()) || args.contains("-h".clone()) {
+            let usage = "bloodnews ${APP_VERSION}\nUsage: bloodnews [--setup] [--version] [--help]\n  --setup    reopen the first-run setup wizard\n"
+            let _ = try { std.sys.Stdio.write_out(usage)?; true } catch { _ => false }
+            return 0
+        }
+        let explicit_home = std.sys.Env.var_non_empty("BLOODNEWS_HOME") ?? ""
+        if explicit_home.trim().is_empty() && std.sys.home_dir() is .None {
+            std.sys.Stdio.eprintln("bloodnews: cannot determine home directory; set BLOODNEWS_HOME")
+            return 2
+        }
+        let paths = resolve_paths()
+        let force_setup = args.contains("--setup".clone())
+        let had_config = try { std.sys.Fs.exists(paths.config_path)? } catch { _ => false }
+        let cfg = match load_config(paths.config_path) {
+            .Ok(c) => c,
+            .Err(e) => {
+                if force_setup {
+                    let invalid = "${paths.config_path}.invalid"
+                    match backup_and_reset_config(paths.config_path.clone()) {
+                        .Ok(_) => {
+                            std.sys.Stdio.eprintln("bloodnews: ${ConfigError.describe(e)}; saved old file to ${invalid}")
+                            match load_config(paths.config_path) {
+                                .Ok(c) => c,
+                                .Err(e2) => {
+                                    std.sys.Stdio.eprintln(ConfigError.describe(e2))
+                                    return 2
+                                },
+                            }
+                        },
+                        .Err(e2) => {
+                            std.sys.Stdio.eprintln(ConfigError.describe(e2))
+                            return 2
+                        },
+                    }
+                } else {
+                    std.sys.Stdio.eprintln(ConfigError.describe(e))
+                    return 2
+                }
+            },
+        }
+        let data_dir = try { std.path.parent(paths.db_path.clone())? } catch { _ => "".clone() }
+        let dirs_ok = ensure_private_dir(paths.cache_dir.clone())
+            && ensure_private_dir(paths.sandbox_dir.clone())
+            && ensure_private_dir(data_dir)
+        if !dirs_ok {
+            std.sys.Stdio.eprintln("bloodnews: cannot create cache or data directory")
+            return 1
+        }
+        let providers = detect_providers()
+        let secrets = match load_secrets(paths.secrets_file) {
+            .Ok(s) => s,
+            .Err(e) => {
+                std.sys.Stdio.eprintln("bloodnews: ${e.message}")
+                return 2
+            },
+        }
+        if !had_config || force_setup {
+            let setup_code = run_desktop_setup(paths.clone(), cfg.clone(), providers.clone(), secrets.clone())
+            if setup_code == 1u8 { return 0 }
+            if setup_code != 0u8 { return setup_code }
+            cfg = match load_config(paths.config_path) {
+                .Ok(c) => c,
+                .Err(e) => {
+                    std.sys.Stdio.eprintln(ConfigError.describe(e))
+                    return 2
+                },
+            }
+            providers = detect_providers()
+            secrets = match load_secrets(paths.secrets_file) {
+                .Ok(s) => s,
+                .Err(e) => {
+                    std.sys.Stdio.eprintln("bloodnews: ${e.message}")
+                    return 2
+                },
+            }
+        }
+        let selected = select_provider(providers.clone(), cfg.llm_provider.clone(), cfg.llm_order.clone())
+        let code = try {
+            provide { sql.sqlite.Open(paths.db_path, readers: 2u64, busy_ms: 5_000u64) } {
+                desktop_run(paths, cfg, providers, selected, secrets)
+            }
+        } catch { _ => {
+            std.sys.Stdio.eprintln("bloodnews: database error")
+            1u8
+        }}
+        return code
+    }
+}

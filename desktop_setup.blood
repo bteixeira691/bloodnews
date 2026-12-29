@@ -1,0 +1,782 @@
+namespace bloodnews
+
+// ---------------------------------------------------------------------------
+// Native desktop first-run setup wizard
+// ---------------------------------------------------------------------------
+
+const SETUP_ACCENT_RGB: u32 = 0x3b82f6u32
+const SETUP_OK_RGB: u32 = 0x7ccd8eu32
+const SETUP_WARN_RGB: u32 = 0xe0ae57u32
+const SETUP_WHITE_RGB: u32 = 0xffffffu32
+
+// ---------------------------------------------------------------------------
+// Theme and style helpers (pure)
+// ---------------------------------------------------------------------------
+
+fn setup_theme() -> ui.Theme {
+    let dark = ui.Theme.dark()
+    return ui.Theme {
+        bg: dark.bg
+        surface: dark.surface
+        border: dark.border
+        text: dark.text
+        muted: dark.muted
+        subtle: dark.subtle
+        accent: ui.Color.from_rgb(SETUP_ACCENT_RGB, 1.0)
+    }
+}
+
+fn setup_ok_color() -> ui.Color {
+    return ui.Color.from_rgb(SETUP_OK_RGB, 1.0)
+}
+
+fn setup_warn_color() -> ui.Color {
+    return ui.Color.from_rgb(SETUP_WARN_RGB, 1.0)
+}
+
+fn setup_text_style(mut v: ui.View<SetupMsg>, pt: f32, face: u8, color: ui.Color) -> ui.StyleId {
+    return v.style(ui.Style { font: ui.Font.sized(pt, face), color: .Some(color) })
+}
+
+fn setup_pick_row_style(mut v: ui.View<SetupMsg>, t: ui.Theme, selected: bool, enabled: bool) -> ui.StyleId {
+    let bg = if selected { ui.Color.over_srgb(t.surface, t.accent, 0.16) } else { ui.Color.over_srgb(t.surface, t.text, 0.04) }
+    let hover = if selected { ui.Color.over_srgb(t.surface, t.accent, 0.22) } else { ui.Color.over_srgb(t.surface, t.text, 0.09) }
+    let pressed = ui.Color.over_srgb(t.surface, t.accent, 0.28)
+    let border = if selected { t.accent.with_alpha(0.75) } else { t.border }
+    let opacity = if enabled { 1.0 } else { 0.55 }
+    return v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(hover)
+        pressed_bg: .Some(pressed)
+        border_w: 1.0
+        border: .Some(border)
+        radius: 10.0
+        pad: ui.Insets.xy(12.0, 8.0)
+        opacity
+    })
+}
+
+fn setup_panel_style(mut v: ui.View<SetupMsg>, t: ui.Theme) -> ui.StyleId {
+    return v.style(ui.Style {
+        bg: .Some(t.bg)
+        border_w: 1.0
+        border: .Some(t.border)
+        radius: 10.0
+        pad: ui.Insets.xy(14.0, 12.0)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Small pure helpers shared by update and draw
+// ---------------------------------------------------------------------------
+
+fn setup_provider_installed(state: SetupState, id: str) -> bool {
+    for i in 0..state.providers.len() {
+        if state.providers[i].id == id && state.providers[i].available {
+            return true
+        }
+    }
+    return false
+}
+
+fn setup_auto_provider(state: SetupState) -> str {
+    for id in default_llm_order() {
+        if setup_provider_installed(state, id) {
+            return id.clone()
+        }
+    }
+    return "".clone()
+}
+
+fn setup_secret_is_set(state: SetupState, i: u64) -> bool {
+    let env_set = i < state.secret_env.len() && state.secret_env[i]
+    let file_set = i < state.secret_file.len() && state.secret_file[i]
+    return env_set || file_set
+}
+
+fn setup_review_provider(state: SetupState) -> str {
+    let chosen = setup_provider_id(state)
+    if chosen == "auto" {
+        let first = setup_auto_provider(state)
+        if first.is_empty() {
+            return "Auto (no AI CLI installed yet)".clone()
+        }
+        return "Auto → ${provider_label(first)}".clone()
+    }
+    let label = provider_label(chosen)
+    if setup_provider_installed(state, chosen) {
+        return "${label} (${chosen})".clone()
+    }
+    return "${label} (${chosen}) — not installed".clone()
+}
+
+// ---------------------------------------------------------------------------
+// Update (all I/O stays here)
+// ---------------------------------------------------------------------------
+
+fn setup_advance(mut s: SetupState) -> bool needs { std.sys.Fs, std.sys.Env } {
+    s.error = "".clone()
+    match s.step {
+        .Welcome => {
+            setup_go_next(mut s)
+            return false
+        },
+        .Vault => {
+            let raw = std.text.trim(s.vault_input)
+            if raw.is_empty() {
+                s.error = "Vault path is required".clone()
+                return false
+            }
+            let expanded = expand_home(raw)
+            if !expanded.starts_with("/") {
+                s.error = "Vault path must be absolute or start with ~/".clone()
+                return false
+            }
+            s.vault_input = raw.clone()
+            update_vault_status(mut s)
+            s.cfg.vault_root = expanded
+            setup_go_next(mut s)
+            return false
+        },
+        .Provider => {
+            s.cfg.llm_provider = setup_provider_id(s)
+            if s.cfg.llm_provider == "opencode" && s.opencode_models.len() > 0 {
+                setup_sync_model_sel(mut s)
+            }
+            setup_go_next(mut s)
+            return false
+        },
+        .Model => {
+            let choice = setup_model_choice(s)
+            s.cfg.llm_models.insert("opencode".clone(), choice)
+            setup_go_next(mut s)
+            return false
+        },
+        .Sources => {
+            setup_go_next(mut s)
+            return false
+        },
+        .Secrets => {
+            setup_go_next(mut s)
+            return false
+        },
+        .Review => {
+            return finish_setup(mut s)
+        },
+    }
+}
+
+pub fn setup_update(mut s: SetupState, move msg: SetupMsg, mut cmds: ui.Cmds<SetupMsg>) needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    match move msg {
+        .Noop => (),
+        .VaultChanged { text } => {
+            s.vault_input = text
+            s.error = "".clone()
+            update_vault_status(mut s)
+        },
+        .ProviderPick { ix } => {
+            if ix == 0u64 {
+                s.provider_sel = 0u64
+                s.error = "".clone()
+            } else if ix <= s.providers.len() && s.providers[ix - 1u64].available {
+                s.provider_sel = ix
+                s.error = "".clone()
+                if s.providers[ix - 1u64].id == "opencode" && s.opencode_models.is_empty() {
+                    s.opencode_models = list_opencode_models()
+                    setup_sync_model_sel(mut s)
+                }
+            }
+        },
+        .ModelPick { ix } => {
+            if ix <= s.opencode_models.len() {
+                s.model_sel = ix
+                let choice = setup_model_choice(s)
+                s.cfg.llm_models.insert("opencode".clone(), choice)
+                s.error = "".clone()
+            }
+        },
+        .ToggleSource { idx } => {
+            if idx < 7u64 {
+                toggle_source(mut s, idx)
+                s.error = "".clone()
+            }
+        },
+        .Next => {
+            if setup_advance(mut s) {
+                s.outcome = SetupOutcome.Saved
+                cmds.quit()
+            }
+        },
+        .Back => {
+            s.error = "".clone()
+            setup_go_back(mut s)
+        },
+        .Finish => {
+            s.error = "".clone()
+            if finish_setup(mut s) {
+                s.outcome = SetupOutcome.Saved
+                cmds.quit()
+            }
+        },
+        .Skip => {
+            s.outcome = SetupOutcome.Skipped
+            cmds.quit()
+        },
+    }
+}
+
+fn setup_shell(state: SetupState, mut sh: ui.app.Shell<ui.app.Main, SetupMsg>) {
+    let _ = state
+    let spec = ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size { w: 760.0, h: 680.0 }
+            min: .Some(ui.app.Size { w: 640.0, h: 560.0 })
+        }
+    }
+    sh.window_with(ui.app.MAIN, "bloodnews setup", spec)
+}
+
+fn setup_next(mut r: ui.app.Runner<ui.app.Main, SetupMsg>, mut state: SetupState) -> bool needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if r.should_exit() { return false }
+    let clean = false
+    defer { if !clean { r.abort_turn() } }
+    let shell_retries = 0u8
+    let shell_mode = 1u8
+    let probe_slot = 0u64
+    let probe_info = ui.WindowInfo {}
+    let pump: ui.app.TurnPump<SetupMsg> = .Done
+    while true {
+        if shell_mode != 0u8 {
+            let mode = shell_mode
+            shell_mode = 0u8
+            if mode == 3u8 { r.sh.begin_change_probe(r.slot_id(probe_slot), probe_info) } else { r.sh.clear() }
+            setup_shell(state, mut r.sh)
+            if mode == 1u8 {
+                r.reconcile_windows()
+                pump = r.begin_pre_shell()
+            } else if mode == 3u8 {
+                pump = r.finish_shell_change(probe_slot, probe_info)
+            }
+        }
+        match move pump {
+            .Done => {
+                if r.is_post_route() { break }
+                if r.should_exit() { clean = true; return false }
+                if r.take_shell_dirty() {
+                    if shell_retries < 4u8 {
+                        shell_retries += 1u8
+                        shell_mode = 1u8
+                        pump = .Done
+                        continue
+                    }
+                    r.wake_now()
+                }
+                if r.take_shell_then_step() {
+                    let sp = r.begin_step()
+                    if !(sp is .Done) {
+                        pump = move sp
+                        continue
+                    }
+                }
+                if r.check_quit_after_step() { clean = true; return false }
+                if r.open_count() == 0u64 { r.sample_clock() }
+                let qp = r.maybe_queue_quit()
+                if !(qp is .Done) {
+                    pump = move qp
+                    continue
+                }
+                r.reconcile_wakes()
+                r.begin_post_route()
+                pump = r.poll_and_begin_route()
+            },
+            .Draw { slot } => {
+                let leased = r.take_slot(slot)
+                if move leased is .Some(lw) {
+                    defer r.restore_slot(slot, move lw)
+                    setup_draw(state, mut lw.session.scene.draft)
+                }
+                pump = r.after_draw()
+            },
+            .On { slot, msg } => {
+                let sink = r.begin_on_any(slot)
+                setup_update(mut state, move msg, mut sink)
+                pump = r.end_on_any(slot, move sink)
+            },
+            .ShellChange { slot, info } => {
+                probe_slot = slot
+                probe_info = info
+                shell_mode = 3u8
+                pump = .Done
+            },
+        }
+    }
+    clean = true
+    return !r.should_exit()
+}
+
+pub fn run_desktop_setup(paths: Paths, cfg: Config, providers: Vec<ProviderInfo>, secrets: ApiSecrets) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let state = SetupState.init(paths, cfg, providers, secrets, Vec.new<str>())
+    let r = ui.app.Runner.open<ui.app.Main, SetupMsg>()
+    defer r.close()
+    while setup_next(mut r, mut state) { }
+    if state.outcome is SetupOutcome.None { return 1u8 }
+    return 0u8
+}
+
+// ---------------------------------------------------------------------------
+// Drawing (pure: reads state, never writes it)
+// ---------------------------------------------------------------------------
+
+fn setup_draw_header(mut v: ui.View<SetupMsg>, t: ui.Theme, steps_len: u64, cur: u64) {
+    v.row("header", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }, |mut v| {
+        v.col("logo", ui.Box { w: .Fixed { pt: 34.0 }, h: .Fixed { pt: 34.0 }, align: .Center, justify: .Center }, |mut v| {
+            v.canvas_static("drop", ui.Size { w: 34.0, h: 34.0 }, |mut c| { dui_paint_blood_drop(mut c, 34.0, 34.0) })
+        })
+        v.col("brand", ui.Box { w: .Hug, h: .Hug, gap: 1.0 }, |mut v| {
+            let title_st = setup_text_style(mut v, 20.0, ui.FACE_SEMIBOLD, t.text)
+            let sub_st = setup_text_style(mut v, 12.5, ui.FACE_REGULAR, t.muted)
+            v.text("title", "bloodnews setup", title_st)
+            v.text("sub", "Your news, your vault, your AI", sub_st)
+        })
+        v.spacer("header_gap", .Fill, .Fixed { pt: 0.0 })
+        let counter_st = setup_text_style(mut v, 12.0, ui.FACE_MEDIUM, t.muted)
+        v.text("counter", "Step ${cur + 1u64} of ${steps_len}", counter_st)
+    })
+}
+
+fn setup_draw_stepper(mut v: ui.View<SetupMsg>, t: ui.Theme, steps: Vec<SetupStep>, cur: u64) {
+    v.row("stepper", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+        for i in 0..steps.len() {
+            let is_cur = i == cur
+            let done = i < cur
+            let chip_bg = if is_cur {
+                ui.Color.over_srgb(t.surface, t.accent, 0.20)
+            } else if done {
+                ui.Color.over_srgb(t.surface, t.text, 0.05)
+            } else {
+                ui.Color.over_srgb(t.surface, t.text, 0.015)
+            }
+            let chip_border = if is_cur { t.accent.with_alpha(0.75) } else { t.border }
+            let chip_st = v.style(ui.Style {
+                bg: .Some(chip_bg)
+                border_w: 1.0
+                border: .Some(chip_border)
+                corners: .Capsule
+                pad: ui.Insets.xy(8.0, 6.0)
+            })
+            v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center, justify: .Center, style: chip_st }, |mut v| {
+                let mark_txt = if done { "✓".clone() } else { "${i + 1u64}".clone() }
+                let mark_color = if is_cur { t.accent } else if done { setup_ok_color() } else { t.subtle }
+                let label_color = if is_cur { t.text } else if done { t.muted } else { t.subtle }
+                let mark_st = setup_text_style(mut v, 11.0, ui.FACE_SEMIBOLD, mark_color)
+                let label_st = setup_text_style(mut v, 11.5, if is_cur { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM }, label_color)
+                v.text("mark", mark_txt, mark_st)
+                v.text("label", setup_step_short(steps[i]), label_st)
+            })
+        }
+    })
+}
+
+fn setup_step_header(mut v: ui.View<SetupMsg>, t: ui.Theme, title: str, subtitle: str) {
+    v.col("step_head", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }, |mut v| {
+        let title_st = setup_text_style(mut v, 18.0, ui.FACE_SEMIBOLD, t.text)
+        v.text("title", title, title_st)
+        if !subtitle.is_empty() {
+            let sub_st = setup_text_style(mut v, 13.5, ui.FACE_REGULAR, t.muted)
+            v.text("sub", subtitle, sub_st)
+        }
+    })
+}
+
+fn setup_kv_row(mut v: ui.View<SetupMsg>, t: ui.Theme, key: str, label: str, value: str) {
+    let label_st = setup_text_style(mut v, 12.5, ui.FACE_MEDIUM, t.muted)
+    let value_st = setup_text_style(mut v, 13.0, ui.FACE_REGULAR, t.text)
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Start }, |mut v| {
+        v.text_box("k", label, .Fixed { pt: 104.0 }, .Hug, label_st)
+        v.text_box("v", value, .Fill, .Hug, value_st)
+    })
+}
+
+fn setup_radio_mark(mut v: ui.View<SetupMsg>, t: ui.Theme, selected: bool) {
+    let color = if selected { t.accent } else { t.subtle }
+    let st = setup_text_style(mut v, 14.0, ui.FACE_MEDIUM, color)
+    v.text("radio", if selected { "●" } else { "○" }, st)
+}
+
+fn setup_checkbox(mut v: ui.View<SetupMsg>, t: ui.Theme, checked: bool) {
+    let bg = if checked { t.accent } else { ui.Color.clear() }
+    let border = if checked { t.accent } else { t.subtle.with_alpha(0.8) }
+    let box_st = v.style(ui.Style { bg: .Some(bg), border_w: 1.5, border: .Some(border), radius: 5.0 })
+    v.col("check", ui.Box { w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center, style: box_st }, |mut v| {
+        if checked {
+            let mark_st = v.style(ui.Style {
+                font: ui.Font.aligned(12.0, ui.FACE_BOLD, .Center)
+                color: .Some(ui.Color.from_rgb(SETUP_WHITE_RGB, 1.0))
+            })
+            v.text("mark", "✓", mark_st)
+        }
+    })
+    v.decorative()
+}
+
+fn setup_primary_button(mut v: ui.View<SetupMsg>, t: ui.Theme, key: str, label: str, move msg: SetupMsg) {
+    let white = ui.Color.from_rgb(SETUP_WHITE_RGB, 1.0)
+    let st = v.style(ui.Style {
+        font: ui.Font.aligned(14.0, ui.FACE_MEDIUM, .Center)
+        bg: .Some(t.accent)
+        hover_bg: .Some(ui.Color.over_srgb(t.accent, white, 0.12))
+        pressed_bg: .Some(ui.Color.over_srgb(t.accent, white, 0.22))
+        color: .Some(white)
+        radius: 8.0
+        pad: ui.Insets.xy(16.0, 9.0)
+    })
+    v.button_box(key, label, .Hug, .Fixed { pt: 40.0 }, st, move msg)
+}
+
+fn setup_draw_footer(state: SetupState, mut v: ui.View<SetupMsg>, t: ui.Theme) {
+    v.row("footer", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+        if state.step == SetupStep.Welcome {
+            ui.kit.button(mut v, "skip", "Skip", ui.kit.ButtonStyle { kind: .Ghost, size: .Lg }, .Dark, SetupMsg.Skip)
+        } else {
+            ui.kit.button(mut v, "back", "Back", ui.kit.ButtonStyle { kind: .Secondary, size: .Lg }, .Dark, SetupMsg.Back)
+        }
+        v.spacer("footer_gap", .Fill, .Fixed { pt: 0.0 })
+        if state.step == SetupStep.Welcome {
+            setup_primary_button(mut v, t, "next", "Get started", SetupMsg.Next)
+        } else if state.step == SetupStep.Review {
+            setup_primary_button(mut v, t, "finish", "Save & launch", SetupMsg.Finish)
+        } else {
+            setup_primary_button(mut v, t, "next", "Next", SetupMsg.Next)
+        }
+    })
+}
+
+fn setup_feature_row(mut v: ui.View<SetupMsg>, t: ui.Theme, idx: u64, title: str, detail: str) {
+    v.row_ix(idx, ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }, |mut v| {
+        let num_bg = ui.Color.over_srgb(t.surface, t.accent, 0.18)
+        let num_st = v.style(ui.Style { bg: .Some(num_bg), radius: 12.0 })
+        v.col("num", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, align: .Center, justify: .Center, style: num_st }, |mut v| {
+            let n_st = v.style(ui.Style {
+                font: ui.Font.aligned(12.0, ui.FACE_SEMIBOLD, .Center)
+                color: .Some(t.accent)
+            })
+            v.text("n", "${idx + 1u64}", n_st)
+        })
+        v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
+            let title_st = setup_text_style(mut v, 14.0, ui.FACE_MEDIUM, t.text)
+            let detail_st = setup_text_style(mut v, 12.5, ui.FACE_REGULAR, t.muted)
+            v.text("title", title, title_st)
+            v.text("detail", detail, detail_st)
+        })
+    })
+}
+
+fn setup_draw_welcome(mut v: ui.View<SetupMsg>, t: ui.Theme) {
+    setup_step_header(mut v, t, "Welcome to bloodnews", "A calm desktop home for AI, software and coding news — with summaries, a daily brief and notes in your Obsidian vault.")
+    v.col("features", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }, |mut v| {
+        setup_feature_row(mut v, t, 0u64, "Obsidian vault", "Choose where saved stories become Markdown notes.")
+        setup_feature_row(mut v, t, 1u64, "AI provider & model", "Pick an installed CLI; summaries and briefs run only when you ask.")
+        setup_feature_row(mut v, t, 2u64, "Feeds & sources", "Choose what to follow — RSS/Atom feeds plus an opt-in paid X API source.")
+        setup_feature_row(mut v, t, 3u64, "API tokens & review", "Optional tokens stay in a private file; review and launch when ready.")
+    })
+    v.spacer("welcome_gap", .Fixed { pt: 0.0 }, .Fill)
+    ui.kit.callout(mut v, "welcome_privacy", .Info, "Private by default", "API tokens live in a private 0600 secrets file or environment variables — never in config.toml.", .Dark)
+}
+
+fn setup_vault_status_color(check: str, t: ui.Theme) -> ui.Color {
+    if check.starts_with("✓") {
+        return setup_ok_color()
+    }
+    if check.contains("required") || check.contains("must") || check.contains("file") {
+        return setup_warn_color()
+    }
+    return t.muted
+}
+
+fn setup_draw_vault(state: SetupState, mut v: ui.View<SetupMsg>, t: ui.Theme) {
+    setup_step_header(mut v, t, "Choose your Obsidian vault", "Saved stories become Markdown notes inside this folder. The notes subfolder is created if it is missing.")
+    v.col("vault_form", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }, |mut v| {
+        let label_st = setup_text_style(mut v, 12.5, ui.FACE_MEDIUM, t.muted)
+        v.text("vault_label", "Vault folder", label_st)
+        let field_id = v.scope_id().child("vault_path")
+        let field_st = v.style(ui.Style {
+            bg: .Some(t.bg)
+            color: .Some(t.text)
+            border_w: 1.0
+            border: .Some(t.border)
+            radius: 8.0
+            pad: ui.Insets.xy(12.0, 9.0)
+            font: ui.Font.sized(14.0, ui.FACE_REGULAR)
+            focus_for: field_id
+        })
+        v.field("vault_path", "Obsidian vault folder", state.vault_input, ui.FieldSpec { w: .Fill, h: .Fixed { pt: 40.0 }, style: field_st }, |move text| SetupMsg.VaultChanged { text })
+    })
+    if !state.vault_check.is_empty() {
+        let status_color = setup_vault_status_color(state.vault_check, t)
+        let status_st = setup_text_style(mut v, 12.5, ui.FACE_MEDIUM, status_color)
+        v.text("vault_status", state.vault_check, status_st)
+    }
+    if !state.vault_preview.is_empty() {
+        let panel_st = setup_panel_style(mut v, t)
+        v.col("vault_preview", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: panel_st }, |mut v| {
+            setup_kv_row(mut v, t, "row_vault", "Vault", state.vault_preview)
+            setup_kv_row(mut v, t, "row_notes", "Notes folder", "${state.vault_preview}/${state.cfg.notes_dir}")
+        })
+    }
+    v.spacer("vault_gap", .Fixed { pt: 0.0 }, .Fill)
+    if !state.error.is_empty() {
+        ui.kit.callout(mut v, "vault_error", .Danger, "Can't continue", state.error, .Dark)
+    }
+}
+
+fn setup_provider_row(state: SetupState, mut v: ui.View<SetupMsg>, t: ui.Theme, ix: u64, title: str, detail: str, interactive: bool, badge: str, tone: ui.kit.BadgeTone) {
+    let selected = state.provider_sel == ix
+    let row_st = setup_pick_row_style(mut v, t, selected, interactive)
+    v.row_ix(ix, ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, style: row_st }, |mut v| {
+        if interactive {
+            v.on_click(SetupMsg.ProviderPick { ix })
+            if selected { v.describe(ui.SELECTED, "") } else { v.describe(ui.SELECTABLE, "") }
+        } else {
+            v.describe(ui.DISABLED, "")
+        }
+        setup_radio_mark(mut v, t, selected)
+        v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
+            let name_st = setup_text_style(mut v, 14.0, ui.FACE_MEDIUM, t.text)
+            let detail_st = setup_text_style(mut v, 12.5, ui.FACE_REGULAR, t.muted)
+            v.text("name", title, name_st)
+            v.text("detail", detail, detail_st)
+        })
+        if !badge.is_empty() {
+            ui.kit.badge(mut v, "badge", badge, tone, .Dark)
+        }
+    })
+}
+
+fn setup_draw_provider(state: SetupState, mut v: ui.View<SetupMsg>, t: ui.Theme) {
+    setup_step_header(mut v, t, "Choose an AI provider", "Used for summaries (a) and daily briefs (B). Nothing runs until you ask; you can switch providers anytime.")
+    v.scroll("provider_body", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        v.col("provider_inner", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }, |mut v| {
+            let first = setup_auto_provider(state)
+            if first.is_empty() {
+                setup_provider_row(state, mut v, t, 0u64, "Auto", "No AI CLI detected yet — pick this to set things up later", true, "No CLI found", .Warn)
+            } else {
+                setup_provider_row(state, mut v, t, 0u64, "Auto", "Picks the first installed CLI: ${provider_label(first)}", true, "Recommended", .Link)
+            }
+            for i in 0..state.providers.len() {
+                let ix = i + 1u64
+                if state.providers[i].available {
+                    setup_provider_row(state, mut v, t, ix, state.providers[i].label, "CLI: ${state.providers[i].id}", true, "Ready", .Ok)
+                } else {
+                    setup_provider_row(state, mut v, t, ix, state.providers[i].label, "CLI: ${state.providers[i].id}", false, "Not installed", .Warn)
+                }
+            }
+            let chosen = setup_provider_id(state)
+            if chosen != "auto" && !chosen.is_empty() && !setup_provider_installed(state, chosen) {
+                let label = provider_label(chosen)
+                ui.kit.callout(mut v, "provider_warn", .Warn, "Provider not installed", "${label} is selected but isn't installed yet. Choose Auto or an installed CLI, or install it and switch later.", .Dark)
+            }
+        })
+    })
+}
+
+fn setup_model_row(state: SetupState, mut v: ui.View<SetupMsg>, t: ui.Theme, ix: u64, title: str, detail: str) {
+    let selected = state.model_sel == ix
+    let row_st = setup_pick_row_style(mut v, t, selected, true)
+    v.row_ix(ix, ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: row_st }, |mut v| {
+        v.on_click(SetupMsg.ModelPick { ix })
+        if selected { v.describe(ui.SELECTED, "") } else { v.describe(ui.SELECTABLE, "") }
+        setup_radio_mark(mut v, t, selected)
+        v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
+            let name_st = setup_text_style(mut v, 13.5, ui.FACE_MEDIUM, t.text)
+            v.text("name", title, name_st)
+            if !detail.is_empty() {
+                let detail_st = setup_text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted)
+                v.text("detail", detail, detail_st)
+            }
+        })
+        if selected {
+            ui.kit.badge(mut v, "selected", "Selected", .Link, .Dark)
+        }
+    })
+}
+
+fn setup_draw_model(state: SetupState, mut v: ui.View<SetupMsg>, t: ui.Theme) {
+    setup_step_header(mut v, t, "Pick an OpenCode model", "Choose which model OpenCode uses for summaries and briefs. You can change this later.")
+    let list_st = v.style(ui.Style {
+        bg: .Some(t.bg)
+        border_w: 1.0
+        border: .Some(t.border)
+        radius: 10.0
+        pad: ui.Insets.all(6.0)
+    })
+    v.scroll("model_list", ui.Box { w: .Fill, h: .Fill, gap: 4.0, style: list_st }, |mut v| {
+        setup_model_row(state, mut v, t, 0u64, "(CLI default model)", "Uses OpenCode's active default")
+        for i in 0..state.opencode_models.len() {
+            setup_model_row(state, mut v, t, i + 1u64, state.opencode_models[i], "")
+        }
+    })
+}
+
+fn setup_source_row(state: SetupState, mut v: ui.View<SetupMsg>, t: ui.Theme, idx: u64) {
+    let enabled = source_enabled(state, idx)
+    let row_st = setup_pick_row_style(mut v, t, false, true)
+    v.row_ix(idx, ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, style: row_st }, |mut v| {
+        v.on_click(SetupMsg.ToggleSource { idx })
+        if enabled { v.describe(ui.CHECKED, "") } else { v.describe(0u8, "") }
+        setup_checkbox(mut v, t, enabled)
+        let name_st = setup_text_style(mut v, 14.0, ui.FACE_MEDIUM, t.text)
+        let desc_st = setup_text_style(mut v, 12.5, ui.FACE_REGULAR, t.muted)
+        v.text("name", source_label(idx), name_st)
+        v.text_box("desc", source_desc(idx), .Fill, .Hug, desc_st)
+    })
+}
+
+fn setup_source_token_note(state: SetupState, mut v: ui.View<SetupMsg>, t: ui.Theme) {
+    let daily_missing = state.cfg.dailydev && !setup_secret_is_set(state, 1u64)
+    let reddit_missing = state.cfg.reddit && !(setup_secret_is_set(state, 2u64) && setup_secret_is_set(state, 3u64))
+    let x_missing = state.cfg.x.enabled && !setup_secret_is_set(state, 4u64)
+    if !daily_missing && !reddit_missing && !x_missing {
+        return
+    }
+    let message = if x_missing {
+        "X is enabled but X_BEARER_TOKEN is not set yet. The official X API is paid pay-per-use; set the token and add [x] accounts/queries/list_ids in config.toml.".clone()
+    } else if daily_missing && reddit_missing {
+        "daily.dev and Reddit are enabled but their tokens are not set yet. You can review them on the Tokens step.".clone()
+    } else if daily_missing {
+        "daily.dev is enabled but DAILY_DEV_TOKEN is not set yet. You can review it on the Tokens step.".clone()
+    } else {
+        "Reddit is enabled but its OAuth client credentials are not set yet. You can review them on the Tokens step.".clone()
+    }
+    ui.kit.callout(mut v, "source_tokens", .Warn, "Tokens still needed", message, .Dark)
+}
+
+fn setup_draw_sources(state: SetupState, mut v: ui.View<SetupMsg>, t: ui.Theme) {
+    setup_step_header(mut v, t, "Choose your feeds", "Enabled sources are fetched on refresh. Pick what you follow; you can change these later.")
+    v.scroll("source_body", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        v.col("source_inner", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }, |mut v| {
+            for idx in 0..7u64 {
+                setup_source_row(state, mut v, t, idx)
+            }
+            setup_source_token_note(state, mut v, t)
+        })
+    })
+}
+
+fn setup_token_row(state: SetupState, mut v: ui.View<SetupMsg>, t: ui.Theme, i: u64) {
+    let row_st = setup_pick_row_style(mut v, t, false, true)
+    v.row_ix(i, ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center, style: row_st }, |mut v| {
+        let name_st = setup_text_style(mut v, 12.5, ui.FACE_MONO, t.text)
+        let desc_st = setup_text_style(mut v, 12.5, ui.FACE_REGULAR, t.muted)
+        v.text("name", state.secret_names[i], name_st)
+        v.text_box("desc", state.secret_labels[i], .Fill, .Hug, desc_st)
+        let env_set = i < state.secret_env.len() && state.secret_env[i]
+        let file_set = i < state.secret_file.len() && state.secret_file[i]
+        if env_set {
+            ui.kit.badge(mut v, "state", "env", .Link, .Dark)
+        } else if file_set {
+            ui.kit.badge(mut v, "state", "saved", .Ok, .Dark)
+        } else {
+            ui.kit.badge(mut v, "state", "not set", .Warn, .Dark)
+        }
+    })
+}
+
+fn setup_draw_tokens(state: SetupState, mut v: ui.View<SetupMsg>, t: ui.Theme) {
+    setup_step_header(mut v, t, "API tokens", "Optional credentials unlock extra sources and higher rate limits. Values are never shown here and never stored in config.toml.")
+    v.scroll("token_body", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        v.col("token_inner", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }, |mut v| {
+            let panel_st = setup_panel_style(mut v, t)
+            v.col("secrets_file", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: panel_st }, |mut v| {
+                let label_st = setup_text_style(mut v, 11.5, ui.FACE_MEDIUM, t.muted)
+                let path_st = setup_text_style(mut v, 13.0, ui.FACE_MONO, t.text)
+                let hint_st = setup_text_style(mut v, 12.0, ui.FACE_REGULAR, t.muted)
+                v.text("label", "Secrets file", label_st)
+                v.text("path", state.secrets_display, path_st)
+                v.text("hint", "Environment variables override values in this file.", hint_st)
+            })
+            v.col("token_rows", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }, |mut v| {
+                for i in 0..state.secret_names.len() {
+                    setup_token_row(state, mut v, t, i)
+                }
+            })
+            ui.kit.callout(mut v, "token_security", .Info, "Stored privately", "Secrets live in a 0600 file (never in config.toml) or in environment variables, which take precedence. Finish setup, then use Accounts → API tokens or Sources → API tokens to add or replace tokens.", .Dark)
+        })
+    })
+}
+
+fn setup_draw_review(state: SetupState, mut v: ui.View<SetupMsg>, t: ui.Theme) {
+    setup_step_header(mut v, t, "Ready to launch", "Review your choices, then save and launch bloodnews. Everything can be changed later.")
+    v.scroll("review_body", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        v.col("review_inner", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }, |mut v| {
+            let panel_st = setup_panel_style(mut v, t)
+            v.col("summary", ui.Box { w: .Fill, h: .Hug, gap: 10.0, style: panel_st }, |mut v| {
+                let vault_line = if state.vault_preview.is_empty() { state.vault_input.clone() } else { state.vault_preview.clone() }
+                setup_kv_row(mut v, t, "row_vault", "Obsidian vault", vault_line)
+                setup_kv_row(mut v, t, "row_notes", "Notes folder", "${vault_line}/${state.cfg.notes_dir}")
+                setup_kv_row(mut v, t, "row_provider", "AI provider", setup_review_provider(state))
+                if setup_provider_id(state) == "opencode" && state.opencode_models.len() > 0 {
+                    let model = setup_model_choice(state)
+                    if model.is_empty() {
+                        setup_kv_row(mut v, t, "row_model", "OpenCode model", "(CLI default model)")
+                    } else {
+                        setup_kv_row(mut v, t, "row_model", "OpenCode model", model)
+                    }
+                }
+                setup_kv_row(mut v, t, "row_sources", "Sources", source_summary(state))
+                setup_kv_row(mut v, t, "row_tokens", "Tokens", token_summary(state))
+                setup_kv_row(mut v, t, "row_config", "Saved to", state.config_display)
+            })
+            let chosen = setup_provider_id(state)
+            if chosen == "auto" && setup_auto_provider(state).is_empty() {
+                ui.kit.callout(mut v, "review_no_ai", .Warn, "No AI CLI detected", "You can still browse news now and install Claude, Gemini, OpenCode or Codex later.", .Dark)
+            } else if chosen != "auto" && !chosen.is_empty() && !setup_provider_installed(state, chosen) {
+                let label = provider_label(chosen)
+                ui.kit.callout(mut v, "review_unavailable", .Warn, "Provider not installed", "${label} is selected but isn't installed on this machine. You can change it later.", .Dark)
+            }
+            if !state.error.is_empty() {
+                ui.kit.callout(mut v, "review_error", .Danger, "Couldn't save settings", state.error, .Dark)
+            } else {
+                let ok_st = setup_text_style(mut v, 12.5, ui.FACE_MEDIUM, setup_ok_color())
+                v.text("review_ok", "All set — you can change any of this later.", ok_st)
+            }
+        })
+    })
+}
+
+fn setup_draw_card(state: SetupState, mut v: ui.View<SetupMsg>, t: ui.Theme) {
+    let card_st = v.style(ui.Style {
+        bg: .Some(t.surface)
+        border_w: 1.0
+        border: .Some(t.border)
+        radius: 14.0
+        pad: ui.Insets.xy(24.0, 22.0)
+    })
+    v.col("card", ui.Box { w: .Fill, h: .Fill, gap: 14.0, style: card_st }, |mut v| {
+        match state.step {
+            .Welcome => setup_draw_welcome(mut v, t),
+            .Vault => setup_draw_vault(state, mut v, t),
+            .Provider => setup_draw_provider(state, mut v, t),
+            .Model => setup_draw_model(state, mut v, t),
+            .Sources => setup_draw_sources(state, mut v, t),
+            .Secrets => setup_draw_tokens(state, mut v, t),
+            .Review => setup_draw_review(state, mut v, t),
+        }
+    })
+}
+
+pub fn setup_draw(state: SetupState, mut v: ui.View<SetupMsg>) {
+    let t = setup_theme()
+    let steps = setup_steps(state)
+    let cur = setup_step_index(state)
+    let root_st = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(26.0) })
+    let esc_msg = if state.step == SetupStep.Welcome { SetupMsg.Skip } else { SetupMsg.Back }
+    let enter_msg = if state.step == SetupStep.Review { SetupMsg.Finish } else { SetupMsg.Next }
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 14.0, style: root_st }, |mut v| {
+        setup_draw_header(mut v, t, steps.len(), cur)
+        setup_draw_stepper(mut v, t, steps, cur)
+        setup_draw_card(state, mut v, t)
+        setup_draw_footer(state, mut v, t)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, esc_msg)
+        v.key(ui.KeyIn.Enter, ui.Mods {}, enter_msg)
+    })
+}

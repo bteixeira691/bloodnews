@@ -1,0 +1,177 @@
+namespace bloodnews
+
+pub const REDDIT_SKIP_NO_CREDS: str = "Reddit skipped: set REDDIT_CLIENT_ID/REDDIT_CLIENT_SECRET or add an RSS feed"
+
+@derive(std.Json)
+struct RedditToken {
+    access_token: Option<str>,
+}
+
+@derive(std.Json)
+struct RedditPost {
+    id: str = "",
+    title: str = "",
+    url: str = "",
+    author: str = "",
+    score: i64 = 0,
+    num_comments: i64 = 0,
+    created_utc: i64 = 0,
+    selftext: Option<str>,
+    permalink: str = "",
+    is_self: bool = false,
+    link_flair_text: Option<str>,
+    subreddit: str = "",
+}
+
+@derive(std.Json)
+struct RedditChild {
+    data: RedditPost,
+}
+
+@derive(std.Json)
+struct RedditListingData {
+    children: Option<Vec<RedditChild>>,
+}
+
+@derive(std.Json)
+struct RedditListing {
+    data: RedditListingData,
+}
+
+priv fn reddit_token(id: str, secret: str) -> Result<str, FetchError> needs { http.Client } {
+    let creds = "${id}:${secret}"
+    let encoded = std.enc.base64_str(std.bytes.of_str(creds), std.enc.Base64.Standard)
+    let auth = "Basic ${encoded}"
+    let resp = http_post_form("https://www.reddit.com/api/v1/access_token", auth, "application/x-www-form-urlencoded", "grant_type=client_credentials", HTTP_TIMEOUT_MS)?
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(FetchError { message: http_error_message("Reddit auth failed", resp.status, resp) })
+    }
+    let tok = response_json<RedditToken>(resp)?
+    match tok.access_token {
+        .Some(t) => if !t.trim().is_empty() { return .Ok(t) },
+        .None => (),
+    }
+    return .Err(FetchError { message: "Reddit auth failed: no access token" })
+}
+
+priv fn fetch_reddit_sub(sub: str, token: str, now: i64) -> Result<Vec<RawItem>, FetchError> needs { http.Client } {
+    let _ = now
+    let enc = ""
+    std.url.encode_component(mut enc, sub)
+    let url = "https://oauth.reddit.com/r/${enc}/hot?limit=30&raw_json=1"
+    let resp = http_get(url, token, "", HTTP_TIMEOUT_MS)?
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(FetchError { message: http_error_message("reddit r/${sub} failed", resp.status, resp) })
+    }
+    let listing = response_json<RedditListing>(resp)?
+    let children = match listing.data.children {
+        .Some(v) => v,
+        .None => Vec.new<RedditChild>(),
+    }
+    let out = Vec.with_capacity<RawItem>(children.len())
+    for child in move children {
+        let p = child.data
+        let is_self = p.is_self
+        let permalink = if p.permalink.is_empty() {
+            "https://www.reddit.com/r/${sub}"
+        } else {
+            "https://www.reddit.com${p.permalink}"
+        }
+        let url = if is_self || p.url.trim().is_empty() { permalink.clone() } else { p.url.clone() }
+        let tags = Vec.with_capacity<str>(4u64)
+        tags.push("r/${sub}")
+        match p.link_flair_text {
+            .Some(f) => {
+                let cleaned = clean_text(f)
+                if !cleaned.is_empty() { tags.push(cleaned) }
+            },
+            .None => (),
+        }
+        let body = match p.selftext {
+            .Some(t) => t,
+            .None => "",
+        }
+        let author = if p.author.is_empty() { "[deleted]" } else { p.author.clone() }
+        out.push(RawItem {
+            source: "reddit".clone(),
+            external_id: p.id.clone(),
+            url,
+            title: p.title.clone(),
+            summary: "",
+            author,
+            tags,
+            published_at: p.created_utc,
+            engagement: p.score + p.num_comments,
+            content_text: body,
+        })
+    }
+    return .Ok(out)
+}
+
+pub fn run_reddit(enabled: bool, subs: Vec<str>, id: str, secret: str, now: i64) -> SourceOutcome needs { http.Client, std.tasks.Tasks } {
+    let source = "reddit"
+    if !enabled {
+        return SourceOutcome { source: source.clone(), ok: true, status: "reddit disabled", items: Vec.new() }
+    }
+    if id.is_empty() || secret.is_empty() {
+        return SourceOutcome { source: source.clone(), ok: true, status: REDDIT_SKIP_NO_CREDS.clone(), items: Vec.new() }
+    }
+    if subs.is_empty() {
+        return SourceOutcome { source: source.clone(), ok: true, status: "Reddit skipped: no subreddits configured", items: Vec.new() }
+    }
+    let token = match reddit_token(id, secret) {
+        .Ok(t) => t,
+        .Err(e) => return SourceOutcome { source: source.clone(), ok: false, status: e.message, items: Vec.new() },
+    }
+    let ch = std.sync.Channel.new<Result<Vec<RawItem>, FetchError>>(subs.len() + 2u64)
+    let total = subs.len()
+    let tx = ch.sink()
+    let tasks = std.Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+    scope {
+        for sub in subs {
+            tasks.push_linear(fork {
+                let local = tx.share()
+                let r = fetch_reddit_sub(sub, token, now)
+                let _ = local.send(r)
+                std.sync.Sink.release(move local)
+            })
+        }
+        std.Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move tasks, |move t: std.tasks.Task<(), std.tasks.NoError>| {
+            t.join_ok()
+        })
+    }
+    std.sync.Sink.release(move tx)
+    let results = std.sync.Channel.into_vec(move ch)
+    let items = Vec.new<RawItem>()
+    let errs = Vec.new<str>()
+    let done = 0u64
+    for r in move results {
+        done += 1
+        match r {
+            .Ok(xs) => for x in move xs {
+                items.push(x)
+            },
+            .Err(e) => errs.push(e.message),
+        }
+    }
+    let _ = total
+    let _ = done
+    if errs.len() > 0 && items.is_empty() {
+        return SourceOutcome { source: source.clone(), ok: false, status: reddit_join_errors(errs), items }
+    }
+    if errs.len() > 0 {
+        return SourceOutcome { source: source.clone(), ok: false, status: "${reddit_join_errors(errs)} (reddit: ${items.len()} items)", items }
+    }
+    return SourceOutcome { source: source.clone(), ok: true, status: "reddit: ${items.len()} items", items }
+}
+
+priv fn reddit_join_errors(errs: Vec<str>) -> str {
+    let out = ""
+    let first = true
+    for e in errs {
+        if !first { out.push("; ") }
+        out.push(e.clone())
+        first = false
+    }
+    return out
+}

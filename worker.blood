@@ -1,0 +1,479 @@
+namespace bloodnews
+
+/// Send one message to the UI inbox and wake the terminal loop.
+pub fn notify(tx: std.sync.Sink<Msg>, waker: terminal.Waker, move msg: Msg) needs { terminal.TermWakeSys } {
+    let _ = tx.send(msg)
+    let _ = waker.wake()
+}
+
+/// Latest bounded ranked views; DB read failures surface to the UI instead of an empty feed.
+pub fn fresh_views(max_items: u64, retention_days: i64) -> Vec<ItemView> needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = wall_secs()
+    return load_views_window(max_items, now, retention_days)?
+}
+
+fn send_views(tx: std.sync.Sink<Msg>, waker: terminal.Waker, max_items: u64, retention_days: i64) needs { sql.Db, std.sys.Clock, terminal.TermWakeSys } {
+    let views = try { fresh_views(max_items, retention_days)? } catch { _ => {
+        notify(tx, waker, Msg.Status { text: "Database read failed — feed unchanged".clone(), error: true })
+        return
+    }}
+    notify(tx, waker, Msg.Items { items: views })
+}
+
+// ---------------------------------------------------------------------------
+// DB worker
+// ---------------------------------------------------------------------------
+
+pub fn db_worker(
+    rx: std.sync.Channel<DbCmd>,
+    tx: std.sync.Sink<Msg>,
+    waker: terminal.Waker,
+    max_items: u64,
+    retention_days: i64,
+    vault_root: str,
+    notes_dir: str,
+    startup_day: str,
+    startup_provider: str,
+) needs { terminal.TermWakeSys, sql.Db, std.sys.Clock, std.sys.Fs } {
+    // Startup: prune old cache rows, then load the bounded feed view.
+    let pruned = try { prune_items(wall_secs(), retention_days)?; true } catch { _ => false }
+    if !pruned {
+        notify(tx, waker, Msg.Status { text: "Could not prune old stories".clone(), error: true })
+    }
+    send_views(tx, waker, max_items, retention_days)
+    if !startup_provider.is_empty() {
+        let cached = try { get_brief(startup_day, startup_provider)? } catch { _ => "".clone() }
+        if !cached.is_empty() {
+            notify(tx, waker, Msg.BriefLookup { day: startup_day.clone(), provider: startup_provider.clone(), text: cached })
+        }
+    }
+    while true {
+        let cmd = try { rx.recv()? } catch { _ => break }
+        match cmd {
+            .Items => send_views(tx, waker, max_items, retention_days),
+            .ToggleStar { id } => {
+                let now_on = try { toggle_star(id)? } catch { _ => {
+                    notify(tx, waker, Msg.Status { text: "Could not update star".clone(), error: true })
+                    continue
+                }}
+                let text = if now_on { "Starred" } else { "Unstarred" }
+                notify(tx, waker, Msg.Status { text: text.clone(), error: false })
+                send_views(tx, waker, max_items, retention_days)
+            },
+            .MarkRead { id } => {
+                let ok = try {
+                    mark_read(id)?
+                    true
+                } catch { _ => false }
+                if ok { send_views(tx, waker, max_items, retention_days) }
+            },
+            .Save { id } => {
+                let out = try { save_item(id, vault_root, notes_dir)? } catch { _ => {
+                    notify(tx, waker, Msg.Saved { id, path: "".clone(), error: .Some("Could not save note".clone()) })
+                    continue
+                }}
+                if out.ok {
+                    notify(tx, waker, Msg.Saved { id, path: out.path.clone(), error: .None })
+                    send_views(tx, waker, max_items, retention_days)
+                } else {
+                    notify(tx, waker, Msg.Saved { id, path: "".clone(), error: .Some(out.message.clone()) })
+                }
+            },
+            .Delete { id } => {
+                let now = wall_secs()
+                let out = try { delete_item(id, vault_root, now)? } catch { _ => {
+                    notify(tx, waker, Msg.Status { text: "Could not delete item".clone(), error: true })
+                    continue
+                }}
+                notify(tx, waker, Msg.Status { text: out.message.clone(), error: !out.ok })
+                send_views(tx, waker, max_items, retention_days)
+            },
+            .GetBrief { day, provider } => {
+                let text = try { get_brief(day, provider)? } catch { _ => {
+                    notify(tx, waker, Msg.Status { text: "Could not read brief cache".clone(), error: true })
+                    continue
+                }}
+                notify(tx, waker, Msg.BriefLookup { day, provider, text })
+            },
+            .SaveBrief { day, provider, text } => {
+                let out = write_brief_note(vault_root, notes_dir, day.clone(), provider.clone(), text)
+                if out.ok {
+                    notify(tx, waker, Msg.Saved { id: 0u64, path: out.path.clone(), error: .None })
+                } else {
+                    notify(tx, waker, Msg.Saved { id: 0u64, path: "".clone(), error: .Some(out.message.clone()) })
+                }
+            },
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fetch worker
+// ---------------------------------------------------------------------------
+
+fn open_url(url: str, child_env: Vec<str>) -> (bool, str) needs { std.sys.Process } {
+    let .Some(canon) = canonical_url(url.clone()) else {
+        return (false, "Only http(s) links can be opened".clone())
+    }
+    let _ = canon
+    let prog = if std.os.target() == .MacOs { "open".clone() } else { "xdg-open".clone() }
+    let cmd = std.sys.command(prog)
+    cmd.args.push(url.clone())
+    cmd.env = .Some(child_env.clone())
+    std.sys.timeout(mut cmd, 5_000_000_000u64)
+    let out = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return (false, "Could not open browser".clone()),
+        std.sys.Nonzero { output } => {
+            let exit_str = exit_text(output.status)
+            return (false, "Could not open browser: ${exit_str}".clone())
+        },
+    }
+    let _ = out
+    return (true, "Opened in browser".clone())
+}
+
+fn do_refresh(cfg: Config, secrets: ApiSecrets, tx: std.sync.Sink<Msg>, waker: terminal.Waker, child_env: Vec<str>) needs { terminal.TermWakeSys, http.Client, std.sys.Process, std.tasks.Tasks, sql.Db, std.sys.Clock } {
+    let now = wall_secs()
+    let cursor_rows = try { load_cursors()? } catch { _ => Vec.new<CursorEntry>() }
+    let outcome = refresh_all(cfg.clone(), secrets, now, cursor_rows, child_env)
+    let items = Vec.with_capacity<Item>(outcome.items.len())
+    for raw in move outcome.items {
+        match normalize_item(raw, now) {
+            .Some(it) => items.push(it),
+            .None => (),
+        }
+    }
+    let statuses = outcome.statuses
+    let cursor_updates = outcome.cursors
+    let ok = try {
+        let _ = ingest_and_save_cursors(items, now, cfg.max_age_days, cursor_updates)?
+        let _ = prune_items(now, cfg.retention_days)?
+        true
+    } catch { _ => false }
+    if ok {
+        let views = Vec.new<ItemView>()
+        let loaded = try { views = fresh_views(cfg.max_items, cfg.retention_days)?; true } catch { _ => false }
+        if loaded {
+            notify(tx, waker, Msg.Items { items: views })
+        } else {
+            statuses.push(SourceStatus { source: "database".clone(), ok: false, message: "Could not load feed after refresh".clone() })
+        }
+        notify(tx, waker, Msg.RefreshDone { statuses })
+    } else {
+        statuses.push(SourceStatus { source: "database".clone(), ok: false, message: "Could not save refreshed items".clone() })
+        notify(tx, waker, Msg.RefreshDone { statuses })
+    }
+}
+
+fn do_x_compliance(secrets: ApiSecrets, vault_root: str, max_items: u64, retention_days: i64, tx: std.sync.Sink<Msg>, waker: terminal.Waker) needs { terminal.TermWakeSys, http.Client, sql.Db, std.sys.Fs, std.sys.Clock } {
+    let now = wall_secs()
+    let items = try { load_items()? } catch { _ => {
+        notify(tx, waker, Msg.Status { text: "X compliance: database error".clone(), error: true })
+        return
+    }}
+    let xitems = Vec.new<Item>()
+    let ids = Vec.new<str>()
+    for it in move items {
+        if source_is_x(it.source.clone()) {
+            if !it.external_id.is_empty() { ids.push(it.external_id.clone()) }
+            xitems.push(it)
+        }
+    }
+    let cursors = try { load_cursors()? } catch { _ => Vec.new<CursorEntry>() }
+    let out = run_x_compliance(secrets.x_bearer_token.clone(), ids, cursors, now)
+    let removed = 0u64
+    let failed = 0u64
+    for pid in out.removed_ids {
+        let i = 0u64
+        while i < xitems.len() {
+            if xitems[i].external_id == pid {
+                let del = try { delete_item(xitems[i].id, vault_root.clone(), now)? } catch { _ => DeleteOutcome { ok: false, message: "delete failed".clone() } }
+                if del.ok {
+                    removed += 1u64
+                } else {
+                    failed += 1u64
+                }
+                break
+            }
+            i += 1u64
+        }
+    }
+    let saved_ok = true
+    if failed == 0u64 && out.cursors.len() > 0u64 {
+        saved_ok = try {
+            save_cursors(out.cursors.clone(), now)?
+            true
+        } catch { _ => false }
+    }
+    let status = if failed > 0u64 {
+        "X compliance: ${removed} removed, ${failed} failed to delete locally — run Check X deletions again".clone()
+    } else if !saved_ok {
+        "X compliance: local cleanup completed, but saving state failed — run Check X deletions again".clone()
+    } else {
+        out.status.clone()
+    }
+    if removed > 0u64 {
+        send_views(tx, waker, max_items, retention_days)
+    }
+    notify(tx, waker, Msg.Status { text: status, error: !out.ok || failed > 0u64 || !saved_ok })
+}
+
+fn do_load_article(id: u64, force: bool, secrets: ApiSecrets, tx: std.sync.Sink<Msg>, waker: terminal.Waker, child_env: Vec<str>) needs { terminal.TermWakeSys, http.Client, std.sys.Process, sql.Db, std.sys.Clock } {
+    let now = wall_secs()
+    let maybe = try { load_item(id)? } catch { _ => {
+        notify(tx, waker, Msg.Article { id, text: "".clone(), error: .Some("database error".clone()) })
+        return
+    }}
+    let .Some(item) = maybe else {
+        notify(tx, waker, Msg.Article { id, text: "".clone(), error: .Some("item not found".clone()) })
+        return
+    }
+    if !force && !item.content_text.is_empty() {
+        notify(tx, waker, Msg.Article { id, text: item.content_text.clone(), error: .None })
+        return
+    }
+    let fetch_item = item.clone()
+    fetch_item.content_text = "".clone()
+    let token = if item.source == "github" { github_token(secrets.github_token, child_env) } else { "".clone() }
+    match load_article(fetch_item, token) {
+        .Ok(text) => {
+            let _ = try {
+                set_content(id, text.clone(), now)?
+                true
+            } catch { _ => false }
+            notify(tx, waker, Msg.Article { id, text, error: .None })
+        },
+        .Err(e) => notify(tx, waker, Msg.Article { id, text: "".clone(), error: .Some(e.message.clone()) }),
+    }
+}
+
+
+fn do_load_article_image(id: u64, max_cols: u64, max_rows: u64, secrets: ApiSecrets, tx: std.sync.Sink<Msg>, waker: terminal.Waker, child_env: Vec<str>) needs { terminal.TermWakeSys, http.Client, std.sys.Process, sql.Db, std.sys.Clock } {
+    let maybe = try { load_item(id)? } catch { _ => {
+        notify(tx, waker, Msg.ReaderImage { id, image: ImageBlock {}, error: .None })
+        return
+    }}
+    let .Some(item) = maybe else {
+        notify(tx, waker, Msg.ReaderImage { id, image: ImageBlock {}, error: .None })
+        return
+    }
+    let token = if item.source == "github" { github_token(secrets.github_token, child_env) } else { "".clone() }
+    let url = match load_article_image(item, token) {
+        .Ok(u) => u,
+        .Err(_) => "".clone(),
+    }
+    if url.trim().is_empty() {
+        notify(tx, waker, Msg.ReaderImage { id, image: ImageBlock {}, error: .None })
+        return
+    }
+    match fetch_image_block(url, max_cols, max_rows) {
+        .Ok(img) => notify(tx, waker, Msg.ReaderImage { id, image: img, error: .None }),
+        .Err(e) => notify(tx, waker, Msg.ReaderImage { id, image: ImageBlock {}, error: .Some(e.message.clone()) }),
+    }
+}
+
+fn do_load_native_image(id: u64, max_w: u32, max_h: u32, secrets: ApiSecrets, tx: std.sync.Sink<Msg>, waker: terminal.Waker, child_env: Vec<str>) needs { terminal.TermWakeSys, http.Client, std.sys.Process, sql.Db, std.sys.Clock } {
+    let maybe = try { load_item(id)? } catch { _ => {
+        notify(tx, waker, Msg.NativeImage { id, url: "".clone(), image: NativeImage {}, error: .Some("database error".clone()) })
+        return
+    }}
+    let .Some(item) = maybe else {
+        notify(tx, waker, Msg.NativeImage { id, url: "".clone(), image: NativeImage {}, error: .Some("item not found".clone()) })
+        return
+    }
+    let token = if item.source == "github" { github_token(secrets.github_token, child_env) } else { "".clone() }
+    let url = match load_article_image(item, token) {
+        .Ok(u) => u,
+        .Err(e) => {
+            notify(tx, waker, Msg.NativeImage { id, url: "".clone(), image: NativeImage {}, error: .Some(e.message.clone()) })
+            return
+        },
+    }
+    if url.trim().is_empty() {
+        notify(tx, waker, Msg.NativeImage { id, url: "".clone(), image: NativeImage {}, error: .None })
+        return
+    }
+    match fetch_native_image(url.clone(), max_w, max_h) {
+        .Ok(img) => notify(tx, waker, Msg.NativeImage { id, url, image: img, error: .None }),
+        .Err(e) => notify(tx, waker, Msg.NativeImage { id, url, image: NativeImage {}, error: .Some(e.message.clone()) }),
+    }
+}
+
+fn do_load_repo(repo: str, token_env: str, tx: std.sync.Sink<Msg>, waker: terminal.Waker, child_env: Vec<str>) needs { terminal.TermWakeSys, http.Client, std.sys.Process } {
+    let token = github_token(token_env, child_env)
+    match fetch_repo(repo.clone(), token) {
+        .Ok(info) => notify(tx, waker, Msg.Repo { repo: repo.clone(), info, error: .None }),
+        .Err(e) => notify(tx, waker, Msg.Repo { repo: repo.clone(), info: RepoInfo {}, error: .Some(e.message.clone()) }),
+    }
+}
+
+fn do_load_repo_file(repo: str, path: str, branch: str, token_env: str, tx: std.sync.Sink<Msg>, waker: terminal.Waker, child_env: Vec<str>) needs { terminal.TermWakeSys, http.Client, std.sys.Process } {
+    let token = github_token(token_env, child_env)
+    match fetch_repo_file(repo.clone(), path.clone(), branch, token) {
+        .Ok(file) => notify(tx, waker, Msg.RepoFile { repo: repo.clone(), path: path.clone(), file, error: .None }),
+        .Err(e) => notify(tx, waker, Msg.RepoFile { repo: repo.clone(), path: path.clone(), file: RepoFileData {}, error: .Some(e.message.clone()) }),
+    }
+}
+
+pub fn fetch_worker(
+    rx: std.sync.Channel<FetchCmd>,
+    tx: std.sync.Sink<Msg>,
+    waker: terminal.Waker,
+    cfg: Config,
+    secrets: ApiSecrets,
+    start_refresh: bool,
+    child_env: Vec<str>,
+) needs { terminal.TermWakeSys, http.Client, std.sys.Process, std.tasks.Tasks, sql.Db, std.sys.Clock, std.sys.Fs } {
+    let vault_root = cfg.vault_root.clone()
+    let max_items = cfg.max_items
+    let live_cfg = cfg.clone()
+    let live_secrets = secrets.clone()
+    let live_env = child_env.clone()
+    if start_refresh {
+        do_refresh(live_cfg.clone(), live_secrets.clone(), tx, waker, live_env.clone())
+    }
+    while true {
+        let cmd = try { rx.recv()? } catch { _ => break }
+        match cmd {
+            .Refresh => do_refresh(live_cfg.clone(), live_secrets.clone(), tx, waker, live_env.clone()),
+            .UpdateConfig { cfg: new_cfg } => { live_cfg = new_cfg },
+            .UpdateSecrets { secrets: new_secrets } => { live_secrets = new_secrets },
+            .LoadArticle { id } => do_load_article(id, false, live_secrets.clone(), tx, waker, live_env.clone()),
+            .ReloadArticle { id } => do_load_article(id, true, live_secrets.clone(), tx, waker, live_env.clone()),
+            .LoadArticleImage { id, max_cols, max_rows } => do_load_article_image(id, max_cols, max_rows, live_secrets.clone(), tx, waker, live_env.clone()),
+            .LoadNativeImage { id, max_w, max_h } => do_load_native_image(id, max_w, max_h, live_secrets.clone(), tx, waker, live_env.clone()),
+            .OpenUrl { url } => {
+                let (ok, message) = open_url(url, live_env.clone())
+                notify(tx, waker, Msg.Status { text: message, error: !ok })
+            },
+            .LoadRepo { repo } => do_load_repo(repo, live_secrets.github_token.clone(), tx, waker, live_env.clone()),
+            .LoadRepoFile { repo, path, branch } => do_load_repo_file(repo, path, branch, live_secrets.github_token.clone(), tx, waker, live_env.clone()),
+            .XCompliance => do_x_compliance(live_secrets.clone(), vault_root.clone(), max_items, live_cfg.retention_days, tx, waker),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AI worker
+// ---------------------------------------------------------------------------
+
+fn load_items_by_ids(ids: Vec<u64>) -> Vec<Item> needs { sql.Db } fails { sql.Error } {
+    let out = Vec.with_capacity<Item>(ids.len())
+    for id in ids {
+        let maybe = load_item(id)?
+        match maybe {
+            .Some(it) => out.push(it),
+            .None => (),
+        }
+    }
+    return out
+}
+
+fn ai_do_summary(id: u64, provider: str, model: str, tx: std.sync.Sink<Msg>, waker: terminal.Waker, timeout_seconds: u64, sandbox_dir: str, allow_x_ai: bool, child_env: Vec<str>) needs { terminal.TermWakeSys, sql.Db, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let maybe = try { load_item(id)? } catch { _ => {
+        notify(tx, waker, Msg.Summary { id, provider: provider.clone(), text: "".clone(), error: .Some("database error".clone()) })
+        return
+    }}
+    let .Some(item) = maybe else {
+        notify(tx, waker, Msg.Summary { id, provider: provider.clone(), text: "".clone(), error: .Some("item not found".clone()) })
+        return
+    }
+    if source_is_x(item.source.clone()) && !allow_x_ai {
+        notify(tx, waker, Msg.Summary { id, provider: provider.clone(), text: "".clone(), error: .Some("AI is off for X posts — set [x] allow_ai = true to opt in".clone()) })
+        return
+    }
+    let prompt = summary_prompt(item)
+    match run_provider(provider.clone(), prompt, sandbox_dir, timeout_seconds, model, child_env) {
+        // model selected at job start
+        .Ok(text) => {
+            let now = wall_secs()
+            let stored = try {
+                set_summary(id, text.clone(), provider.clone(), now)?
+                true
+            } catch { _ => false }
+            if stored {
+                notify(tx, waker, Msg.Summary { id, provider: provider.clone(), text, error: .None })
+            } else {
+                notify(tx, waker, Msg.Summary { id, provider: provider.clone(), text: "".clone(), error: .Some("could not store summary".clone()) })
+            }
+        },
+        .Err(e) => notify(tx, waker, Msg.Summary { id, provider: provider.clone(), text: "".clone(), error: .Some(e.message.clone()) }),
+    }
+}
+
+fn ai_do_brief(day: str, provider: str, model: str, ids: Vec<u64>, tx: std.sync.Sink<Msg>, waker: terminal.Waker, timeout_seconds: u64, sandbox_dir: str, allow_x_ai: bool, child_env: Vec<str>) needs { terminal.TermWakeSys, sql.Db, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let items = try { load_items_by_ids(ids)? } catch { _ => {
+        notify(tx, waker, Msg.Brief { day: day.clone(), provider: provider.clone(), text: "".clone(), error: .Some("database error".clone()) })
+        return
+    }}
+    let allowed = Vec.new<Item>()
+    for it in move items {
+        if !source_is_x(it.source.clone()) || allow_x_ai { allowed.push(it) }
+    }
+    if allowed.is_empty() {
+        let msg = if !allow_x_ai && ids.len() > 0u64 {
+            "No items for a brief (X posts need [x] allow_ai = true)".clone()
+        } else {
+            "No items for a brief".clone()
+        }
+        notify(tx, waker, Msg.Brief { day: day.clone(), provider: provider.clone(), text: "".clone(), error: .Some(msg) })
+        return
+    }
+    let prompt = brief_prompt(allowed)
+    match run_provider(provider.clone(), prompt, sandbox_dir, timeout_seconds, model, child_env) {
+        .Ok(text) => {
+            let now = wall_secs()
+            let stored = try {
+                put_brief(day.clone(), provider.clone(), text.clone(), now)?
+                true
+            } catch { _ => false }
+            if stored {
+                notify(tx, waker, Msg.Brief { day: day.clone(), provider: provider.clone(), text, error: .None })
+            } else {
+                notify(tx, waker, Msg.Brief { day: day.clone(), provider: provider.clone(), text: "".clone(), error: .Some("could not cache brief".clone()) })
+            }
+        },
+        .Err(e) => notify(tx, waker, Msg.Brief { day: day.clone(), provider: provider.clone(), text: "".clone(), error: .Some(e.message.clone()) }),
+    }
+}
+
+fn ai_do_switch_account(integration: str, credential: str, tx: std.sync.Sink<Msg>, waker: terminal.Waker, child_env: Vec<str>) needs { terminal.TermWakeSys, std.sys.Process } {
+    let cmd = std.sys.command("opencode")
+    cmd.args.push("auth".clone())
+    cmd.args.push("switch".clone())
+    cmd.args.push(integration.clone())
+    cmd.args.push(credential.clone())
+    cmd.env = .Some(child_env.clone())
+    std.sys.timeout(mut cmd, 15_000_000_000u64)
+    let err_msg = try {
+        let _ = std.sys.Process.run(cmd)?
+        "".clone()
+    } catch {
+        std.sys.IoError { .. } => "opencode auth switch failed".clone(),
+        std.sys.Nonzero { output } => provider_failure_message("opencode auth switch", output.stderr.clone(), exit_text(output.status)),
+    }
+    if err_msg.is_empty() {
+        notify(tx, waker, Msg.Account { provider: integration.clone(), credential: credential.clone(), error: .None })
+    } else {
+        notify(tx, waker, Msg.Account { provider: integration.clone(), credential: credential.clone(), error: .Some(err_msg.clone()) })
+    }
+}
+
+pub fn ai_worker(
+    rx: std.sync.Channel<AiCmd>,
+    tx: std.sync.Sink<Msg>,
+    waker: terminal.Waker,
+    timeout_seconds: u64,
+    sandbox_dir: str,
+    allow_x_ai: bool,
+    child_env: Vec<str>,
+) needs { terminal.TermWakeSys, sql.Db, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    while true {
+        let cmd = try { rx.recv()? } catch { _ => break }
+        match cmd {
+            .Summary { id, provider, model } => ai_do_summary(id, provider, model, tx, waker, timeout_seconds, sandbox_dir, allow_x_ai, child_env.clone()),
+            .Brief { day, provider, model, ids } => ai_do_brief(day, provider, model, ids, tx, waker, timeout_seconds, sandbox_dir, allow_x_ai, child_env.clone()),
+            .SwitchAccount { integration, credential } => ai_do_switch_account(integration, credential, tx, waker, child_env.clone()),
+        }
+    }
+}

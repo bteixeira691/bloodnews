@@ -1,0 +1,323 @@
+namespace bloodnews
+
+priv const VAULT_NOW: i64 = 1704164645i64
+
+priv fn vault_item(id: u64, title: str, canonical: str) -> Item {
+    Item {
+        id,
+        source: "hackernews",
+        external_id: "1",
+        url: canonical.clone(),
+        canonical_url: canonical.clone(),
+        title: title.clone(),
+        summary: "Short summary",
+        author: "alice",
+        tags: ["hackernews"].to_vec(),
+        topics: ["ai", "coding"].to_vec(),
+        published_at: VAULT_NOW,
+        fetched_at: VAULT_NOW,
+        engagement: 10,
+    }
+}
+
+test "vault_render_note_exact" {
+    let item = Item {
+        id: 7,
+        source: "hackernews",
+        external_id: "1",
+        url: "https://example.com/a?x=1",
+        canonical_url: "https://example.com/a?x=1",
+        title: "Hello \"World\"",
+        summary: "Short summary",
+        author: "alice",
+        tags: ["hackernews"].to_vec(),
+        topics: ["ai", "coding"].to_vec(),
+        published_at: VAULT_NOW,
+        fetched_at: VAULT_NOW,
+        content_text: "Body text.",
+        ai_summary: "TL;DR: good",
+        ai_provider: "claude",
+        starred: true,
+    }
+    let got = render_note(item)
+    let want = "---\ntitle: \"Hello \\\"World\\\"\"\nproject: news\ntype: news\nstatus: saved\ntags: [news, source/hackernews, topic/ai, topic/coding]\ncreated: 2024-01-02\nurl: \"https://example.com/a?x=1\"\nsource: \"hackernews\"\nauthor: \"alice\"\npublished: 2024-01-02T03:04:05Z\nstarred: true\nbloodnews_id: 7\n---\n\n# Hello \"World\"\n\n> Short summary\n\nBody text.\n\n## AI summary\n\nTL;DR: good\n\n## Source\n\n- [Hello \"World\"](https://example.com/a?x=1)\n"
+    assert got == want
+}
+
+test "vault_render_note_fallbacks_and_tags" {
+    let item = Item {
+        id: 9,
+        source: "rss:lobsters",
+        url: "https://example.com/x",
+        title: "Minimal",
+        topics: ["systems"].to_vec(),
+        published_at: VAULT_NOW,
+        fetched_at: VAULT_NOW,
+    }
+    let got = render_note(item)
+    assert got.contains("tags: [news, source/rss-lobsters, topic/systems]\n")
+    assert got.contains("> (no summary)\n")
+    assert got.contains("Full text unavailable. Open the source URL.\n")
+    assert !got.contains("## AI summary")
+    assert got.contains("starred: false\n")
+}
+
+test "vault_slug_rules" {
+    assert slugify("Hello, World! — AI/Trends 2024") == "hello-world-ai-trends-2024"
+    assert slugify("   ") == "item"
+    assert slugify("!!!") == "item"
+    let long = "This is a very long title that keeps going and going well past the sixty character limit for slugs"
+    let s = slugify(long)
+    assert s.len() <= 60
+    assert !s.ends_with("-")
+    assert s.starts_with("this-is-a-very-long-title")
+}
+
+test "vault_write_note_and_collision" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/vault")?
+        let item = vault_item(1, "Hello World", "https://example.com/a")
+        let a = write_note("/vault", "news", item)
+        assert a.ok
+        assert a.path == "/vault/news/2024-01-02-hello-world.md"
+        let b = write_note("/vault", "news", item)
+        assert b.ok
+        assert b.path == "/vault/news/2024-01-02-hello-world-2.md"
+        let c = write_note("/vault", "news", item)
+        assert c.ok
+        assert c.path == "/vault/news/2024-01-02-hello-world-3.md"
+        let text = std.sys.Fs.read_text(a.path)?
+        assert text.contains("title: \"Hello World\"")
+        assert text.contains("project: news")
+    }
+}
+
+test "vault_write_fails_without_vault_root" {
+    provide { std.sys.MemFs } {
+        let item = vault_item(1, "Hello World", "https://example.com/a")
+        let a = write_note("/missing-vault", "news", item)
+        assert !a.ok
+        assert a.message.contains("vault root not found")
+        assert !std.sys.Fs.exists("/missing-vault")?
+    }
+}
+
+test "vault_save_failure_leaves_saved_zero" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, sql.sqlite.Memory } {
+        migrate()?
+        let now = VAULT_NOW
+        let list = Vec.new<Item>()
+        list.push(vault_item(0, "Unsaved", "https://example.com/unsaved"))
+        let _ = ingest(list, now, 14)?
+        let rows = load_items()?
+        let id = rows[0].id
+        let out = save_item(id, "/no-such-vault", "news")?
+        assert !out.ok
+        assert out.message.contains("vault root not found")
+        let row = load_item(id)?
+        let .Some(x) = row else { fail ConfigError { message: "row missing" } }
+        assert !x.saved
+        assert x.saved_path == ""
+    }
+}
+
+test "vault_save_then_delete_moves_to_trash_and_tombstones" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, sql.sqlite.Memory } {
+        std.sys.Fs.make_dir_all("/vault")?
+        migrate()?
+        let now = VAULT_NOW
+        let list = Vec.new<Item>()
+        list.push(vault_item(0, "Saved Item", "https://example.com/saved"))
+        let _ = ingest(list, now, 14)?
+        let rows = load_items()?
+        let id = rows[0].id
+
+        let saved = save_item(id, "/vault", "news")?
+        assert saved.ok
+        assert saved.path == "/vault/news/2024-01-02-saved-item.md"
+        assert std.sys.Fs.exists(saved.path)?
+        let row = load_item(id)?
+        let .Some(x) = row else { fail ConfigError { message: "row missing" } }
+        assert x.saved
+        assert x.saved_path == saved.path
+
+        // Saving again returns the existing path.
+        let again = save_item(id, "/vault", "news")?
+        assert again.ok
+        assert again.path == saved.path
+
+        // Pre-create a conflicting trash entry to exercise `.1` collision naming.
+        std.sys.Fs.make_dir_all("/vault/.trash")?
+        std.sys.Fs.write_atomic("/vault/.trash/2024-01-02-saved-item.md", "old trash")?
+
+        let del = delete_item(id, "/vault", now + 5)?
+        assert del.ok
+        assert del.trash_path == "/vault/.trash/2024-01-02-saved-item.md.1"
+        assert !std.sys.Fs.exists(saved.path)?
+        assert std.sys.Fs.exists(del.trash_path)?
+        assert load_items()?.is_empty()
+        let dismissed: i64 = sql"SELECT count(*) FROM dismissed WHERE canonical_url = ${"https://example.com/saved"}".scalar<i64>()?
+        assert dismissed == 1
+    }
+}
+
+test "vault_delete_aborts_db_when_move_fails" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, sql.sqlite.Memory } {
+        std.sys.Fs.make_dir_all("/vault")?
+        std.sys.Fs.make_dir_all("/outside")?
+        migrate()?
+        let now = VAULT_NOW
+        let list = Vec.new<Item>()
+        list.push(vault_item(0, "Outside", "https://example.com/outside"))
+        let _ = ingest(list, now, 14)?
+        let rows = load_items()?
+        let id = rows[0].id
+        std.sys.Fs.write_atomic("/outside/note.md", "note")?
+        mark_saved(id, "/outside/note.md")?
+
+        let del = delete_item(id, "/vault", now + 5)?
+        assert !del.ok
+        assert del.message.contains("outside the vault")
+        let row = load_item(id)?
+        assert row is .Some(_)
+        let dismissed: i64 = sql"SELECT count(*) FROM dismissed".scalar<i64>()?
+        assert dismissed == 0
+        assert std.sys.Fs.exists("/outside/note.md")?
+    }
+}
+
+test "vault_delete_missing_note_still_deletes_row" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, sql.sqlite.Memory } {
+        std.sys.Fs.make_dir_all("/vault")?
+        migrate()?
+        let now = VAULT_NOW
+        let list = Vec.new<Item>()
+        list.push(vault_item(0, "Ghost", "https://example.com/ghost"))
+        let _ = ingest(list, now, 14)?
+        let rows = load_items()?
+        let id = rows[0].id
+        mark_saved(id, "/vault/news/2024-01-02-ghost.md")?
+
+        let del = delete_item(id, "/vault", now + 5)?
+        assert del.ok
+        assert del.message == "Note already missing; item deleted"
+        assert load_items()?.is_empty()
+        let dismissed: i64 = sql"SELECT count(*) FROM dismissed".scalar<i64>()?
+        assert dismissed == 1
+    }
+}
+
+test "vault_delete_unsaved_item" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, sql.sqlite.Memory } {
+        migrate()?
+        let now = VAULT_NOW
+        let list = Vec.new<Item>()
+        list.push(vault_item(0, "Plain", "https://example.com/plain"))
+        let _ = ingest(list, now, 14)?
+        let rows = load_items()?
+        let id = rows[0].id
+        let del = delete_item(id, "/vault", now + 5)?
+        assert del.ok
+        assert del.message == "Deleted"
+        assert del.trash_path == ""
+        assert load_items()?.is_empty()
+    }
+}
+
+test "vault_brief_note_render_write_and_collision" {
+    let text = render_brief_note("2026-12-27", "opencode", "## Top things\n1. Item")
+    assert text.contains("type: daily-brief")
+    assert text.contains("title: \"Daily brief — 2026-12-27\"")
+    assert text.contains("provider: \"opencode\"")
+    assert text.contains("ai/opencode")
+    assert text.contains("# Daily brief — 2026-12-27")
+    assert text.contains("## Top things")
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/vault")?
+        let out = write_brief_note("/vault", "news", "2026-12-27", "opencode", "## Brief body")
+        assert out.ok
+        assert out.path == "/vault/news/2026-12-27-daily-brief.md"
+        let written = std.sys.Fs.read_text(out.path)?
+        assert written.contains("## Brief body")
+        let out2 = write_brief_note("/vault", "news", "2026-12-27", "opencode", "Second")
+        assert out2.ok
+        assert out2.path == "/vault/news/2026-12-27-daily-brief-2.md"
+        let empty = write_brief_note("/vault", "news", "2026-12-27", "opencode", "   ")
+        assert !empty.ok
+        assert empty.message == "No brief to save"
+        let bad = write_brief_note("/missing", "news", "2026-12-27", "opencode", "x")
+        assert !bad.ok
+        assert bad.message.contains("vault root not found")
+    }
+}
+
+test "vault_x_saved_note_is_permanently_removed_not_trashed" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, sql.sqlite.Memory } {
+        std.sys.Fs.make_dir_all("/vault")?
+        migrate()?
+        let now = VAULT_NOW
+        let list = Vec.new<Item>()
+        list.push(vault_item(0, "X post about AI", "https://x.com/simonw/status/111"))
+        list[0].source = "x:simonw".clone()
+        list[0].external_id = "111".clone()
+        let _ = ingest(list, now, 14)?
+        let rows = load_items()?
+        let id = rows[0].id
+        let saved = save_item(id, "/vault", "news")?
+        assert saved.ok
+        assert std.sys.Fs.exists(saved.path)?
+        assert std.sys.Fs.read_text(saved.path)?.contains("X post about AI")
+
+        let del = delete_item(id, "/vault", now + 5)?
+        assert del.ok
+        assert del.message == "Deleted (X note removed)"
+        assert del.trash_path == ""
+        assert !std.sys.Fs.exists(saved.path)?
+        assert !std.sys.Fs.exists("/vault/.trash")?
+        assert load_items()?.is_empty()
+        let dismissed: i64 = sql"SELECT count(*) FROM dismissed WHERE canonical_url = ${"https://x.com/simonw/status/111"}".scalar<i64>()?
+        assert dismissed == 1
+    }
+}
+
+test "vault_resaves_note_into_current_root_after_root_change" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, sql.sqlite.Memory } {
+        std.sys.Fs.make_dir_all("/vaultA")?
+        std.sys.Fs.make_dir_all("/vaultB")?
+        migrate()?
+        let now = VAULT_NOW
+        let list = Vec.new<Item>()
+        list.push(vault_item(0, "Moving vault note", "https://example.com/move"))
+        let _ = ingest(list, now, 14)?
+        let id = load_items()?[0].id
+        let saved_a = save_item(id, "/vaultA", "news")?
+        assert saved_a.ok
+        let saved_b = save_item(id, "/vaultB", "news")?
+        assert saved_b.ok
+        assert saved_b.path.starts_with("/vaultB/news/")
+        assert std.sys.Fs.exists(saved_b.path)?
+        let del = delete_item(id, "/vaultB", now + 5)?
+        assert del.ok
+        assert !std.sys.Fs.exists(saved_b.path)?
+        assert load_items()?.is_empty()
+    }
+}
+
+test "vault_delete_uses_recorded_note_when_vault_root_changed" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, sql.sqlite.Memory } {
+        std.sys.Fs.make_dir_all("/vaultA")?
+        migrate()?
+        let now = VAULT_NOW
+        let list = Vec.new<Item>()
+        list.push(vault_item(0, "Old vault note", "https://example.com/old"))
+        let _ = ingest(list, now, 14)?
+        let id = load_items()?[0].id
+        let saved = save_item(id, "/vaultA", "news")?
+        assert saved.ok
+        let del = delete_item(id, "/vaultB", now + 5)?
+        assert del.ok
+        assert !std.sys.Fs.exists(saved.path)?
+        assert del.trash_path.contains("/vaultA/news/.trash/")
+        assert load_items()?.is_empty()
+    }
+}

@@ -1,0 +1,19 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/bloodnews
+/dist/
+.DS_Store
+# Local credentials and runtime state — never share
+/secrets/
+/secrets.toml
+/credentials.toml
+/config.toml
+/news.db
+.env
+.env.*

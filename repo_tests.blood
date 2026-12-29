@@ -1,0 +1,141 @@
+namespace bloodnews
+
+test "repo_validation_rejects_bad_repo_and_paths" {
+    assert repo_segments("acme/widget") is .Ok
+    assert repo_segments("  owner-1/repo_2.js ") is .Ok
+    assert repo_segments("acme") is .Err
+    assert repo_segments("acme/") is .Err
+    assert repo_segments("/widget") is .Err
+    assert repo_segments("acme/widget/extra") is .Err
+    assert repo_segments("acme/..") is .Err
+    assert repo_segments("acme/wid get") is .Err
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        match fetch_repo("bad", "") {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.message.contains("Invalid GitHub repository"),
+        }
+        let r1 = fetch_repo_file("acme/widget", "../secret", "main", "")
+        match r1 {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.message == "Invalid file path",
+        }
+        let r2 = fetch_repo_file("acme/widget", "/abs/path", "main", "")
+        match r2 {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.message == "Invalid file path",
+        }
+        let r3 = fetch_repo_file("acme/widget", "a//b", "main", "")
+        match r3 {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.message == "Invalid file path",
+        }
+    }
+}
+
+test "repo_fetch_tree_metadata_and_filtering" {
+    let meta = """
+    {"full_name":"acme/widget","default_branch":"main","description":"A widget for agents","language":"Rust","stargazers_count":42}
+    """
+    let tree = """
+    {"tree":[
+      {"path":"src/lib.rs","type":"blob","size":120},
+      {"path":"src","type":"tree"},
+      {"path":"README.md","type":"blob","size":50},
+      {"path":"docs","type":"tree"},
+      {"path":"vendor/sub","type":"commit"},
+      {"path":"","type":"blob"}
+    ],"truncated":true}
+    """
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/repos/acme/widget", 200, meta)
+        http.ClientStubCtrl.on_get("/repos/acme/widget/git/trees/main", 200, tree)
+        let info = match fetch_repo("acme/widget", "test-token") {
+            .Ok(v) => v,
+            .Err(e) => fail e,
+        }
+        assert info.repo == "acme/widget"
+        assert info.branch == "main"
+        assert info.description == "A widget for agents"
+        assert info.language == "Rust"
+        assert info.stars == 42
+        assert info.truncated
+        assert info.entries.len() == 4
+        let has_src = false
+        let has_lib = false
+        let has_readme = false
+        for e in info.entries {
+            if e.path == "src" && e.kind == "dir" { has_src = true }
+            if e.path == "src/lib.rs" && e.kind == "file" && e.size == 120 { has_lib = true }
+            if e.path == "README.md" && e.kind == "file" && e.size == 50 { has_readme = true }
+        }
+        assert has_src && has_lib && has_readme
+    }
+}
+
+test "repo_fetch_errors_404_rate_limit_and_empty" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/repos/acme/missing", 404, "{\"message\":\"Not Found\"}")
+        match fetch_repo("acme/missing", "") {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.message.contains("not found"),
+        }
+    }
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/repos/acme/widget", 403, "{\"message\":\"API rate limit exceeded\"}")
+        match fetch_repo("acme/widget", "") {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.message.contains("rate limited"),
+        }
+    }
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/repos/acme/empty", 200, "{\"full_name\":\"acme/empty\",\"default_branch\":\"main\"}")
+        http.ClientStubCtrl.on_get("/repos/acme/empty/git/trees/main", 409, "{\"message\":\"Git Repository is empty.\"}")
+        match fetch_repo("acme/empty", "") {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.message.contains("empty"),
+        }
+    }
+}
+
+test "repo_fetch_file_normalizes_and_flags_binary_and_truncation" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/repos/acme/widget/contents/src/main.rs", 200, "fn main() {\r\n\tprintln!(\"hi\");\r\n}\r\n")
+        let f = match fetch_repo_file("acme/widget", "src/main.rs", "main", "tok") {
+            .Ok(v) => v,
+            .Err(e) => fail e,
+        }
+        assert f.repo == "acme/widget"
+        assert f.path == "src/main.rs"
+        assert f.text == "fn main() {\n    println!(\"hi\");\n}\n"
+        assert !f.truncated
+    }
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/repos/acme/widget/contents/logo.bin", 200, "abc\u{0}def")
+        match fetch_repo_file("acme/widget", "logo.bin", "main", "") {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.message.contains("Binary file not shown"),
+        }
+    }
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/repos/acme/widget/contents/gone.txt", 404, "{\"message\":\"Not Found\"}")
+        match fetch_repo_file("acme/widget", "gone.txt", "main", "") {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.message.contains("File not found"),
+        }
+    }
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let big = ""
+        let i = 0u64
+        while i < 200050 {
+            big.push("a".clone())
+            i += 1
+        }
+        http.ClientStubCtrl.on_get("/repos/acme/widget/contents/big.txt", 200, big)
+        let f = match fetch_repo_file("acme/widget", "big.txt", "main", "") {
+            .Ok(v) => v,
+            .Err(e) => fail e,
+        }
+        assert f.truncated
+        assert f.text.len() <= REPO_MAX_FILE_BYTES
+    }
+}

@@ -1,0 +1,157 @@
+namespace bloodnews
+
+test "images_html_extraction_prefers_og_and_skips_bad_assets" {
+    let page = """
+    <html><head>
+      <meta content="https://cdn.example.com/hero.png" property="og:image">
+    </head><body>
+      <img src="/logo.png" class="site-logo" alt="Site logo">
+      <img src="/assets/badge.svg">
+      <img src="/images/first.jpg" alt="Article photo">
+    </body></html>
+    """
+    let u = extract_html_image(page, "https://example.com/posts/one")
+    assert u == "https://cdn.example.com/hero.png"
+    let page2 = """
+    <html><body>
+      <img src="/logo.png" class="site-logo" alt="Site logo">
+      <img src="data:image/gif;base64,AAAA">
+      <img src="/assets/tiny.svg">
+      <img src="/img/story.jpg?v=2" alt="Story">
+    </body></html>
+    """
+    assert extract_html_image(page2, "https://example.com/posts/one") == "https://example.com/img/story.jpg?v=2"
+    let page3 = "<img src=\"../shared/photo.webp\">"
+    assert extract_html_image(page3, "https://example.com/a/b/page") == "https://example.com/a/shared/photo.webp"
+    let page4 = "<img data-src=\"/lazy.jpg\" src=\"\">"
+    assert extract_html_image(page4, "https://example.com/") == "https://example.com/lazy.jpg"
+    assert extract_html_image("<p>No images here</p>", "https://example.com/") == ""
+}
+
+test "images_markdown_extraction_github_and_references" {
+    let md = """
+    [![Build](https://github.com/acme/widget/actions/workflows/ci.yml/badge.svg)](https://github.com/acme/widget/actions)
+    ![Badge](https://img.shields.io/github/stars/acme/widget)
+    ![Logo](https://raw.githubusercontent.com/acme/widget/main/logo.png)
+    ![Screenshot](docs/shot.png)
+    """
+    assert extract_markdown_image(md, "acme/widget") == "https://raw.githubusercontent.com/acme/widget/HEAD/docs/shot.png"
+    let html_md = "<p align=\"center\"><img src=\"assets/demo.png\" width=\"500\"></p>"
+    assert extract_markdown_image(html_md, "acme/widget") == "https://raw.githubusercontent.com/acme/widget/HEAD/assets/demo.png"
+    let ref_md = """
+    ![Diagram][arch]
+    [arch]: ./docs/arch.png
+    """
+    assert extract_markdown_image(ref_md, "acme/widget") == "https://raw.githubusercontent.com/acme/widget/HEAD/docs/arch.png"
+    let blob = "![Shot](https://github.com/acme/widget/blob/main/docs/ui.png?raw=true)"
+    assert extract_markdown_image(blob, "acme/widget") == "https://raw.githubusercontent.com/acme/widget/main/docs/ui.png"
+    assert extract_markdown_image("![Only badge](https://shields.io/x.svg)", "") == ""
+}
+
+test "images_acceptable_filters_tracking_and_svg" {
+    assert img_acceptable("https://cdn.example.com/photo.jpg")
+    assert !img_acceptable("https://shields.io/badge.svg")
+    assert !img_acceptable("https://example.com/assets/logo.svg")
+    assert !img_acceptable("https://example.com/pixel.gif")
+    assert !img_acceptable("data:image/png;base64,AAAA")
+    assert !img_acceptable("javascript:alert(1)")
+}
+
+test "images_decode_renders_half_block_cells" {
+    let source = image.Image { w: 2, h: 2, pixels: [
+        255, 0, 0, 255,
+        0, 255, 0, 255,
+        0, 0, 255, 255,
+        255, 255, 255, 255,
+    ] }
+    let png = try { image.png_encode(source)? } catch { _ => { assert false; Vec.new<u8>() } }
+    let block = match decode_image_block(png, "https://example.com/x.png", 72, 10) {
+        .Ok(b) => b,
+        .Err(e) => fail e,
+    }
+    assert block.cols == 2
+    assert block.rows == 1
+    assert block.colors.len() == 4
+    assert block.colors[0] == 0xff0000u32
+    assert block.colors[1] == 0x0000ffu32
+    assert block.colors[2] == 0x00ff00u32
+    assert block.colors[3] == 0xffffffu32
+}
+
+test "images_decode_downscales_bounds_and_flattens_alpha" {
+    // 4x2 opaque image: downscale caps cols to 2.
+    let pixels = Vec.with_capacity<u8>(4 * 2 * 4)
+    for i in 0..8 {
+        pixels.push(10)
+        pixels.push(20)
+        pixels.push(30)
+        pixels.push(255)
+    }
+    let source = image.Image { w: 4, h: 2, pixels }
+    let png = try { image.png_encode(source)? } catch { _ => { assert false; Vec.new<u8>() } }
+    let block = match decode_image_block(png, "u", 2, 10) {
+        .Ok(b) => b,
+        .Err(e) => fail e,
+    }
+    assert block.cols == 2
+    assert block.rows == 1
+    // 1x1 fully transparent pixel composites onto the dark matte.
+    let transparent = image.Image { w: 1, h: 1, pixels: [255, 255, 255, 0] }
+    let tp = try { image.png_encode(transparent)? } catch { _ => { assert false; Vec.new<u8>() } }
+    let tb = match decode_image_block(tp, "u", 72, 10) {
+        .Ok(b) => b,
+        .Err(e) => fail e,
+    }
+    assert tb.colors[0] == IMAGE_MATTE_RGB
+    assert tb.colors[1] == IMAGE_MATTE_RGB
+    match decode_image_block([1u8, 2, 3], "u", 72, 10) {
+        .Ok(_) => assert false,
+        .Err(e) => assert e.message.contains("Unsupported or corrupt"),
+    }
+}
+
+test "images_html_prefers_main_article_image_over_social_card" {
+    let page = """
+    <html><head>
+      <meta property="og:image" content="https://www.example.com/share-default.png">
+      <meta name="twitter:image" content="https://www.example.com/re-paper.jpg">
+    </head><body>
+      <div class="header-nav"><img src="/content/header-navigation.jpg" alt="Header"></div>
+      <main>
+        <img src="/content/people/tortsen-slok.png" alt="avatar">
+        <img class="tag-component__series-promo-image" src="/content/daily-spark-square-100px.png" alt="Want More Daily Spark?">
+        <div class="blog-detail-content">
+          <h1>Compute</h1>
+          <p>Body text.</p>
+          <figure><img src="/content/daily-spark/2026/dec/27/Dec27_Chart.png" alt="AI compute chart"></figure>
+        </div>
+        <img class="tag-component__series-promo-image" src="/content/daily-spark-square-100px.png" alt="Promo">
+      </main>
+      <div class="apollo-global-footer"><img src="/content/footer/logo.jpg"></div>
+    </body></html>
+    """
+    assert extract_html_image(page, "https://www.apollo.com/wealth/insights/x") == "https://www.apollo.com/content/daily-spark/2026/dec/27/Dec27_Chart.png"
+}
+
+test "images_native_decode_resizes_rgba" {
+    let pixels = Vec.with_capacity<u8>(4 * 2 * 4)
+    for i in 0..8 {
+        pixels.push(20)
+        pixels.push(40)
+        pixels.push(60)
+        pixels.push(255)
+    }
+    let source = image.Image { w: 4, h: 2, pixels }
+    let png = try { image.png_encode(source)? } catch { _ => { assert false; Vec.new<u8>() } }
+    let native = match decode_native_image(png, 2, 10) {
+        .Ok(img) => img,
+        .Err(e) => fail e,
+    }
+    assert native.w == 2u32 && native.h == 1u32
+    assert native.pixels.len() == 8
+    assert native.pixels[0] == 20 && native.pixels[3] == 255
+    match decode_native_image([1u8, 2, 3], 100, 100) {
+        .Err(_) => (),
+        .Ok(_) => assert false,
+    }
+}

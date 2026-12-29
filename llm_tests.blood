@@ -1,0 +1,247 @@
+namespace bloodnews
+
+priv fn repeat_str(ch: str, n: u64) -> str {
+    let out = std.text.with_capacity(n * ch.len())
+    let i = 0u64
+    while i < n {
+        out.push(ch)
+        i += 1
+    }
+    return out
+}
+
+priv fn llm_order() -> Vec<str> {
+    let v = Vec.with_capacity<str>(4u64)
+    v.push("claude".clone())
+    v.push("gemini".clone())
+    v.push("opencode".clone())
+    v.push("openai".clone())
+    v
+}
+
+test "llm_provider_argv_exact_flags" {
+    let prompt = "THE PROMPT"
+    let claude = command_for("claude")
+    assert claude.bin == "claude"
+    assert claude.args.len() == 9
+    assert claude.args[0] == "--bare"
+    assert claude.args[1] == "--tools"
+    assert claude.args[2] == ""
+    assert claude.args[3] == "--disallowedTools"
+    assert claude.args[4] == "mcp__*"
+    assert claude.args[5] == "--no-session-persistence"
+    assert claude.args[6] == "--output-format"
+    assert claude.args[7] == "text"
+    assert claude.args[8] == "-p"
+    assert !claude.args.contains(prompt)
+
+    let gemini = command_for("gemini")
+    assert gemini.bin == "gemini"
+    assert gemini.args.contains("--output-format")
+    assert gemini.args.contains("text")
+    assert gemini.args.contains("--approval-mode")
+    assert gemini.args.contains("plan")
+    assert gemini.args.contains("--sandbox")
+    assert !gemini.args.contains("-p")
+    assert !gemini.args.contains(prompt)
+
+    let opencode = command_for("opencode")
+    assert opencode.bin == "opencode"
+    assert opencode.args.len() == 6
+    assert opencode.args[0] == "--standalone"
+    assert opencode.args[1] == "run"
+    assert opencode.args[2] == "--agent"
+    assert opencode.args[3] == OPENCODE_READONLY_AGENT
+    assert opencode.args[4] == "--format"
+    assert opencode.args[5] == "default"
+    assert !opencode.args.contains(prompt)
+    assert OPENCODE_READONLY_CONFIG.contains("\"effect\":\"deny\"")
+
+    let openai = command_for("openai")
+    assert openai.bin == "codex"
+    assert openai.args.contains("exec")
+    assert openai.args.contains("--ephemeral")
+    assert openai.args.contains("--sandbox")
+    assert openai.args.contains("read-only")
+    assert openai.args.contains("--skip-git-repo-check")
+    assert openai.args.contains("--color")
+    assert openai.args.contains("never")
+    assert !openai.args.contains(prompt)
+
+    let unknown = command_for("nope")
+    assert unknown.bin == ""
+    assert unknown.args.is_empty()
+}
+
+test "llm_summary_prompt_sections_and_content_cap" {
+    let content = repeat_str("a", 6000)
+    content.push("BBBBB")
+    let item = Item {
+        source: "hackernews",
+        url: "https://example.com/item",
+        title: "Big News",
+        summary: "Short summary",
+        tags: ["ai", "rust"].to_vec(),
+        content_text: content,
+        published_at: 1704164645,
+    }
+    let prompt = summary_prompt(item)
+    assert prompt.starts_with(PROMPT_SUMMARY_HEADER)
+    assert prompt.contains("TL;DR:")
+    assert prompt.contains("Key points:")
+    assert prompt.contains("Why it matters:")
+    assert prompt.contains("Tags:")
+    assert prompt.contains("Title: Big News")
+    assert prompt.contains("Source: hackernews")
+    assert prompt.contains("URL: https://example.com/item")
+    assert prompt.contains("Published: 2024-01-02")
+    assert prompt.contains("Tags: ai, rust")
+    assert prompt.contains("Summary: Short summary")
+    assert prompt.contains(repeat_str("a", 100))
+    assert !prompt.contains("BBBBB")
+    // Content exactly 6,000 chars of a's is present.
+    let expect_six = repeat_str("a", 6000)
+    assert prompt.contains(expect_six)
+
+    let only_summary = Item {
+        source: "devto",
+        url: "https://dev.to/x",
+        title: "Summary only",
+        summary: "Only the summary",
+        published_at: 0,
+    }
+    let p2 = summary_prompt(only_summary)
+    assert p2.contains("Summary: Only the summary")
+    assert p2.contains("Content:\nOnly the summary")
+}
+
+test "llm_brief_prompt_caps_items_and_payload" {
+    let items = Vec.with_capacity<Item>(20u64)
+    let i = 0u64
+    while i < 20 {
+        let it = Item {
+            id: i + 1,
+            source: "hackernews",
+            url: "https://example.com/${i}",
+            title: "Item ${i}",
+            summary: repeat_str("s", 600),
+            published_at: 1704164645,
+        }
+        items.push(it)
+        i += 1
+    }
+    let payload = brief_payload(items)
+    let lines = std.text.split(payload, "\n")
+    // 15 item lines plus trailing empty segment from final newline.
+    let non_empty = 0u64
+    for l in lines {
+        if !l.is_empty() { non_empty += 1 }
+    }
+    assert non_empty == 15
+    assert payload.contains("Item 0")
+    assert payload.contains("Item 14")
+    assert !payload.contains("Item 15")
+    assert payload.contains(" | hackernews | 2024-01-02 | ")
+    assert payload.len() <= BRIEF_PAYLOAD_CHARS
+    // Summary segment truncated to 500 chars.
+    assert payload.contains(repeat_str("s", 500))
+    assert !payload.contains(repeat_str("s", 501))
+
+    let prompt = brief_prompt(items)
+    assert prompt.starts_with(PROMPT_BRIEF_HEADER)
+    assert prompt.contains("## Top things to know")
+    assert prompt.contains("## Themes")
+    assert prompt.contains("## Watch next")
+    assert prompt.contains("Items:\n")
+
+    // Oversized payload is capped at 24,000 chars.
+    let huge = Vec.with_capacity<Item>(15u64)
+    let j = 0u64
+    while j < 15 {
+        let u = "https://example.com/"
+        u.push(repeat_str("x", 2500))
+        huge.push(Item { id: j + 1, source: "hackernews", url: u, title: "T${j}", summary: "short", published_at: 1704164645 })
+        j += 1
+    }
+    let capped = brief_payload(huge)
+    assert capped.len() <= BRIEF_PAYLOAD_CHARS
+    assert capped.len() >= BRIEF_PAYLOAD_CHARS - 4
+}
+
+test "llm_failure_message_truncates_stderr" {
+    let long_err = repeat_str("e", 400)
+    let msg = provider_failure_message("claude", long_err, "exit code 1")
+    let want = "claude failed: "
+    want.push(repeat_str("e", 300))
+    assert msg == want
+    assert provider_failure_message("gemini", "", "exit code 2") == "gemini failed: exit code 2"
+    assert provider_failure_message("opencode", "   ", "") == "opencode failed"
+    // Newlines/controls are collapsed in the message.
+    let nl = "line1\nline2\n"
+    nl.push(repeat_str("z", 400))
+    let m2 = provider_failure_message("openai", nl, "exit 1")
+    assert m2.starts_with("openai failed: line1 line2 ")
+    assert m2.len() == "openai failed: ".len() + 300
+}
+
+test "llm_provider_detection_parser_and_selection" {
+    let infos = provider_infos([true, false, true, false])
+    assert infos.len() == 4
+    assert infos[0].id == "claude" && infos[0].label == "Claude" && infos[0].available
+    assert infos[1].id == "gemini" && infos[1].label == "Gemini" && !infos[1].available
+    assert infos[2].id == "opencode" && infos[2].label == "OpenCode" && infos[2].available
+    assert infos[3].id == "openai" && infos[3].label == "OpenAI · codex" && !infos[3].available
+    let order = llm_order()
+    assert first_available(infos, order) == "claude"
+    assert select_provider(infos, "auto", order) == "claude"
+    assert select_provider(infos, "opencode", order) == "opencode"
+    // Configured but unavailable falls back to the first available.
+    assert select_provider(infos, "gemini", order) == "claude"
+    let none = provider_infos([false, false, false, false])
+    assert first_available(none, order) == ""
+    assert select_provider(none, "auto", order) == ""
+    assert timeout_ns_for(120) == 120_000_000_000u64
+}
+
+test "llm_run_provider_unknown_id" {
+    provide { std.sys.Process.Test, std.sys.MemFs, std.sys.Env.Test } {
+        match run_provider("bogus", "prompt", "/sandbox", 5, "", Vec.new<str>()) {
+            .Ok(_) => fail ConfigError { message: "unknown provider should fail" },
+            .Err(e) => assert e.message == "bogus failed: unknown provider",
+        }
+    }
+}
+
+
+test "llm_model_flag_per_provider" {
+    let op = command_for_model("opencode", "opencode-go/deepseek-v4.1-flash")
+    assert op.bin == "opencode"
+    assert op.args.len() == 8
+    assert op.args[0] == "--standalone"
+    assert op.args[1] == "run"
+    assert op.args[2] == "--agent"
+    assert op.args[3] == OPENCODE_READONLY_AGENT
+    assert op.args[6] == "--model"
+    assert op.args[7] == "opencode-go/deepseek-v4.1-flash"
+    assert !op.args.contains("P")
+    assert command_for_model("opencode", "").args.len() == 6
+
+    let cl = command_for_model("claude", "sonnet")
+    assert cl.args.contains("--model")
+    assert cl.args.contains("sonnet")
+    assert cl.args[cl.args.len() - 1] == "-p"
+    assert cl.args[cl.args.len() - 2] == "sonnet"
+    assert cl.args[cl.args.len() - 3] == "--model"
+    assert !cl.args.contains("P")
+
+    let ge = command_for_model("gemini", "gemini-pro")
+    assert ge.args.contains("--model")
+    assert ge.args.contains("gemini-pro")
+    assert !ge.args.contains("P")
+
+    let oa = command_for_model("openai", "gpt-5")
+    assert oa.bin == "codex"
+    assert oa.args.contains("--model")
+    assert oa.args.contains("gpt-5")
+    assert !oa.args.contains("P")
+}

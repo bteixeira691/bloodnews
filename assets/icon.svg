@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#16233b"/>
+      <stop offset="1" stop-color="#070d18"/>
+    </linearGradient>
+    <linearGradient id="drop" x1="0.25" y1="0" x2="0.75" y2="1">
+      <stop offset="0" stop-color="#ff4d6d"/>
+      <stop offset="1" stop-color="#b8072f"/>
+    </linearGradient>
+    <radialGradient id="shine" cx="0.36" cy="0.34" r="0.5">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.65"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="52" y="52" width="920" height="920" rx="210" fill="url(#bg)"/>
+  <rect x="52" y="52" width="920" height="920" rx="210" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="10"/>
+  <path d="M512 132 C 430 268 300 408 300 548 C 300 670 396 766 512 766 C 628 766 724 670 724 548 C 724 408 594 268 512 132 Z" fill="url(#drop)"/>
+  <ellipse cx="437" cy="520" rx="76" ry="118" fill="url(#shine)"/>
+  <path d="M512 202 C 457 300 392 386 364 468 C 340 540 356 614 408 660 C 356 592 356 506 398 420 C 432 350 476 276 512 202 Z" fill="#ffffff" fill-opacity="0.18"/>
+</svg>

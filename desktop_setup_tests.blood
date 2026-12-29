@@ -1,0 +1,99 @@
+namespace bloodnews
+
+priv fn ds_state() -> SetupState needs { std.sys.Fs, std.sys.Env } {
+    let paths = Paths {
+        config_path: "/cfg/config.toml".clone(),
+        db_path: "/data/news.db".clone(),
+        cache_dir: "/cache".clone(),
+        sandbox_dir: "/cache/sandbox".clone(),
+        secrets_dir: "/cfg/secrets".clone(),
+        secrets_file: "/cfg/secrets/credentials.toml".clone(),
+    }
+    let cfg = Config.defaults()
+    cfg.vault_root = "/tmp/My Vault".clone()
+    let providers = provider_infos([false, false, true, false])
+    let models = Vec.new<str>()
+    models.push("opencode-go/m1".clone())
+    models.push("opencode-go/m2".clone())
+    return SetupState.init(paths, cfg, providers, ApiSecrets {}, models)
+}
+
+test "desktop_setup_flow_persists_and_quits" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("/cfg")?
+        std.sys.Fs.write_atomic("/cfg/config.toml", DEFAULT_CONFIG)?
+        let st = ds_state()
+        let cmds = ui.Cmds.new<SetupMsg>()
+        assert st.step == SetupStep.Welcome
+        setup_update(mut st, SetupMsg.Next, mut cmds)
+        assert st.step == SetupStep.Vault
+        setup_update(mut st, SetupMsg.VaultChanged { text: "/tmp/My Vault" }, mut cmds)
+        setup_update(mut st, SetupMsg.Next, mut cmds)
+        assert st.step == SetupStep.Provider
+        assert st.cfg.vault_root == "/tmp/My Vault"
+        setup_update(mut st, SetupMsg.ProviderPick { ix: 3u64 }, mut cmds)
+        setup_update(mut st, SetupMsg.Next, mut cmds)
+        assert st.cfg.llm_provider == "opencode"
+        assert st.step == SetupStep.Model
+        setup_update(mut st, SetupMsg.ModelPick { ix: 1u64 }, mut cmds)
+        setup_update(mut st, SetupMsg.Next, mut cmds)
+        assert st.step == SetupStep.Sources
+        match st.cfg.llm_models.lookup("opencode") {
+            .Some(m) => assert m == "opencode-go/m1",
+            .None => assert false,
+        }
+        setup_update(mut st, SetupMsg.ToggleSource { idx: 1u64 }, mut cmds)
+        assert !st.cfg.devto
+        setup_update(mut st, SetupMsg.ToggleSource { idx: 6u64 }, mut cmds)
+        assert st.cfg.x.enabled
+        setup_update(mut st, SetupMsg.Next, mut cmds)
+        assert st.step == SetupStep.Secrets
+        setup_update(mut st, SetupMsg.Next, mut cmds)
+        assert st.step == SetupStep.Review
+        setup_update(mut st, SetupMsg.Finish, mut cmds)
+        assert st.outcome == SetupOutcome.Saved
+        assert cmds.len() == 1u64
+        match cmds.pop() {
+            .Some(.Quit) => (),
+            _ => assert false,
+        }
+        let text = std.sys.Fs.read_text("/cfg/config.toml")?
+        let saved = match parse_config(text) {
+            .Ok(c) => c,
+            .Err(e) => fail ConfigError { message: e.message },
+        }
+        assert saved.vault_root == "/tmp/My Vault"
+        assert saved.llm_provider == "opencode"
+        assert !saved.devto && saved.hackernews
+        assert saved.x.enabled
+        match saved.llm_models.lookup("opencode") {
+            .Some(m) => assert m == "opencode-go/m1",
+            .None => assert false,
+        }
+        assert std.sys.Fs.exists("/tmp/My Vault/news")?
+    }
+}
+
+test "desktop_setup_validates_vault_and_skip_quits" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("/cfg")?
+        std.sys.Fs.write_atomic("/cfg/config.toml", DEFAULT_CONFIG)?
+        let sk = ds_state()
+        let c0 = ui.Cmds.new<SetupMsg>()
+        setup_update(mut sk, SetupMsg.Skip, mut c0)
+        assert sk.outcome == SetupOutcome.Skipped
+        assert c0.len() == 1u64
+
+        let st = ds_state()
+        let cmds = ui.Cmds.new<SetupMsg>()
+        setup_update(mut st, SetupMsg.Next, mut cmds)
+        setup_update(mut st, SetupMsg.VaultChanged { text: "relative/path" }, mut cmds)
+        setup_update(mut st, SetupMsg.Next, mut cmds)
+        assert st.step == SetupStep.Vault
+        assert st.error.contains("absolute")
+        // Back returns to Welcome; Escape on Welcome is Skip (quit).
+        setup_update(mut st, SetupMsg.Back, mut cmds)
+        assert st.step == SetupStep.Welcome
+        assert st.error.is_empty()
+    }
+}

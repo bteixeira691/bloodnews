@@ -1,0 +1,159 @@
+namespace bloodnews
+
+priv fn vec_of(xs: [str]) -> Vec<str> {
+    let out = Vec.with_capacity<str>(xs.len())
+    for x in xs { out.push(x.clone()) }
+    out
+}
+
+priv fn sample_item(id: u64, title: str, published_at: i64) -> Item {
+    Item {
+        id,
+        source: "hackernews",
+        title: title.clone(),
+        topics: topics_for(Vec.new<str>(), title, ""),
+        published_at,
+        engagement: 0,
+    }
+}
+
+test "ranking_topics_word_boundaries" {
+    let ts = topics_for(Vec.new<str>(), "Email deliverability tips", "")
+    assert !ts.contains("ai")
+
+    let ts2 = topics_for(Vec.new<str>(), "Local AI agents in Rust", "")
+    assert ts2.contains("ai")
+    assert ts2.contains("coding")
+    assert ts2[0] <= ts2[1]
+
+    let ts3 = topics_for(vec_of(["Open Source", "  LLM  News "]), "A story", "")
+    assert ts3.contains("open-source")
+    assert ts3.contains("llm-news")
+
+    let ts4 = topics_for(Vec.new<str>(), "ASP.NET compiler news", "")
+    assert ts4.contains("coding")
+
+    let ts5 = topics_for(Vec.new<str>(), "Running .NET 9 on Linux", "")
+    assert ts5.contains("coding")
+    assert ts5.contains("systems")
+}
+
+test "ranking_localai_topic" {
+    let ts = topics_for(Vec.new<str>(), "Running local AI with llama.cpp in Rust on a MacBook", "")
+    assert ts.contains("localai")
+    assert ts.contains("ai")
+    assert ts.contains("coding")
+    let ts2 = topics_for(Vec.new<str>(), "Ollama and LM Studio updates", "")
+    assert ts2.contains("localai")
+    let ts3 = topics_for(Vec.new<str>(), "Quantization benchmarks for GGUF models", "")
+    assert ts3.contains("localai")
+    let ts4 = topics_for(Vec.new<str>(), "House collamar garden notes", "")
+    assert !ts4.contains("localai")
+}
+
+test "ranking_topics_cap_and_sorted" {
+    let tags = vec_of(["one", "two", "three", "four", "five", "six", "seven", "eight"])
+    let ts = topics_for(tags, "ai coding web systems security open source devtools hardware data", "")
+    assert ts.len() == 8
+    let i = 1u64
+    while i < ts.len() {
+        assert ts[i - 1] <= ts[i]
+        i += 1
+    }
+}
+
+test "ranking_score_components" {
+    let now = 1000000i64
+    let fresh = Item { id: 1, published_at: now, engagement: 0 }
+    let old = Item { id: 2, published_at: now - 12 * 3600, engagement: 0 }
+    assert score(fresh, 0, Map.new(), now) > score(old, 0, Map.new(), now)
+    let stripped = Item { id: 3, published_at: now, engagement: 1000 }
+    let saturated = Item { id: 4, published_at: now, engagement: 5000 }
+    assert score(stripped, 0, Map.new(), now) == score(saturated, 0, Map.new(), now)
+
+    let read_item = Item { id: 5, published_at: now, read: true }
+    assert score(read_item, 0, Map.new(), now) == score(fresh, 0, Map.new(), now) - 0.25
+
+    let starred = Item { id: 6, published_at: now, starred: true }
+    assert score(starred, 0, Map.new(), now) >= 1000.0
+}
+
+test "ranking_star_affinity_moves_other_ai_items" {
+    let now = 5000000i64
+    // Three equal items: two AI, one unrelated.
+    let ai1 = sample_item(1, "New local LLM inference", now)
+    let ai2 = sample_item(2, "Another AI runtime", now)
+    let other = sample_item(3, "Gardening notes", now)
+
+    let no_source = Map.new<str, i64>()
+    let no_topic = Map.new<str, i64>()
+
+    // Before starring, all three tie on score.
+    assert score(ai1, 0, no_topic, now) == score(other, 0, no_topic, now)
+
+    // Star ai1: its source and ai topic gain weight.
+    let source_weights = Map.new<str, i64>()
+    let topic_weights = Map.new<str, i64>()
+    source_weights.insert("hackernews", 1i64)
+    topic_weights.insert("ai", 1i64)
+    let s_ai1 = score(ai1, source_weights.lookup("hackernews") ?? 0, topic_weights, now)
+    let s_ai2 = score(ai2, source_weights.lookup("hackernews") ?? 0, topic_weights, now)
+    let s_other = score(other, source_weights.lookup("hackernews") ?? 0, topic_weights, now)
+    assert s_ai2 > s_other
+    assert s_ai1 > s_other
+
+    // Unstar: weights back to zero, order equal again.
+    let restored = score(ai2, 0, no_topic, now)
+    let restored_other = score(other, 0, no_topic, now)
+    assert restored == restored_other
+}
+
+test "ranking_starred_first_and_tiebreak" {
+    let now = 5000000i64
+    let a = sample_item(10, "Diffusion model news", now - 3600)
+    let b = sample_item(11, "Older model news", now - 7200)
+    let c = sample_item(12, "Starred older", now - 7200)
+    c.starred = true
+    let d = sample_item(13, "Same time higher id", now - 3600)
+
+    let items = Vec.new<Item>()
+    items.push(a)
+    items.push(b)
+    items.push(c)
+    items.push(d)
+    let ranked = rank_views(move items, Map.new(), Map.new(), now, 0)
+    assert ranked[0].item.id == 12u64  // starred first
+    assert ranked[1].item.id == 13u64  // same score/time, higher id wins
+    assert ranked[2].item.id == 10u64
+    assert ranked[3].item.id == 11u64  // older last
+}
+
+test "ranking_max_items_cap_keeps_top_scores" {
+    let now = 5000000i64
+    let items = Vec.new<Item>()
+    let i = 0u64
+    while i < 5 {
+        let id = i + 1
+        items.push(Item { id, published_at: now - (i * 3600).to_i64(), source: "hackernews", topics: topics_for(Vec.new<str>(), "AI", "") })
+        i += 1
+    }
+    let ranked = rank_views(move items, Map.new(), Map.new(), now, 2)
+    assert ranked.len() == 2
+    assert ranked[0].item.id == 1u64
+    assert ranked[1].item.id == 2u64
+}
+
+test "ranking_cap_keeps_saved_item_beyond_limit" {
+    let now = 5000000i64
+    let items = Vec.new<Item>()
+    items.push(Item { id: 1, published_at: now, source: "hackernews", topics: topics_for(Vec.new<str>(), "AI", "") })
+    items.push(Item { id: 2, published_at: now - 3600, source: "hackernews", topics: topics_for(Vec.new<str>(), "AI", "") })
+    items.push(Item { id: 3, published_at: now - 864000, source: "hackernews", saved: true, topics: topics_for(Vec.new<str>(), "AI", "") })
+    let ranked = rank_views(move items, Map.new(), Map.new(), now, 2)
+    assert ranked.len() == 3
+    let saved_kept = false
+    for v in ranked {
+        if v.item.id == 3u64 && v.item.saved { saved_kept = true }
+    }
+    assert saved_kept
+}

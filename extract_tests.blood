@@ -1,0 +1,283 @@
+namespace bloodnews
+
+test "extract_html_drops_chrome_decodes_and_keeps_breaks" {
+    let src = """
+    <html><head><title>Ignored title tag</title><style>.x { color: red }</style>
+    <script>var x = 1 < 2; if (a) { b(); }</script></head>
+    <body><nav>Nav junk</nav><header>Header junk</header>
+    <article><h1>Heading</h1><p>First &amp; paragraph</p><p>Second paragraph &lt;3</p>
+    <ul><li>One item</li><li>Two item</li></ul>
+    <pre>preformatted   text</pre>
+    <footer>Footer junk</footer><aside>Aside junk</aside><form>Form junk</form>
+    <noscript>No script junk</noscript><svg><text>SVG junk</text></svg>
+    </article></body></html>
+    """
+    let text = extract_html_text(src)
+    assert text.contains("Heading")
+    assert text.contains("First & paragraph")
+    assert text.contains("Second paragraph <3")
+    assert text.contains("One item")
+    assert text.contains("Two item")
+    assert text.contains("preformatted text")
+    assert !text.contains("var x")
+    assert !text.contains("color: red")
+    assert !text.contains("Nav junk")
+    assert !text.contains("Header junk")
+    assert !text.contains("Footer junk")
+    assert !text.contains("Aside junk")
+    assert !text.contains("Form junk")
+    assert !text.contains("No script junk")
+    assert !text.contains("SVG junk")
+    assert text.contains("\n\n")
+    // No runs of 3+ newlines.
+    assert !text.contains("\n\n\n")
+}
+
+test "extract_html_paragraph_lines_and_spacing" {
+    let text = extract_html_text("<div>one   two\tthree</div><div>four<br>five</div>")
+    assert text.starts_with("one two three")
+    assert text.contains("four\nfive")
+    assert !text.contains("\n\n\n")
+    let clean = extract_html_text("  lots   of\n\n\n   space  ")
+    assert clean == "lots of\n\nspace"
+}
+
+test "extract_html_caps_at_60000_chars_on_utf8_boundary" {
+    let big = std.text.with_capacity(130_000u64)
+    let i = 0u64
+    while i < 70_000 {
+        big.push("é")
+        i += 1
+    }
+    let out = extract_html_text(big)
+    assert std.text.char_count(out) == 60_000
+    assert out.len() == 120_000
+    // ASCII overlong too
+    let ascii = std.text.with_capacity(70_000u64)
+    let j = 0u64
+    while j < 70_000 {
+        ascii.push("a")
+        j += 1
+    }
+    let aout = extract_html_text(ascii)
+    assert aout.len() == 60_000
+}
+
+test "extract_load_article_prefilled_skips_network" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let item = Item {
+            source: "rss:feed",
+            url: "https://example.com/a",
+            content_text: "Prefilled body",
+            topics: Vec.new<str>(),
+        }
+        let text = try { load_article(item, "")? } catch { e => fail ConfigError { message: e.message } }
+        assert text == "Prefilled body"
+    }
+}
+
+test "extract_load_article_devto_markdown" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/api/articles/555", 200, "{\"body_markdown\":\"# Heading\\n\\nBody text\"}")
+        let item = Item {
+            source: "devto",
+            external_id: "555",
+            url: "https://dev.to/u/post",
+            topics: Vec.new<str>(),
+        }
+        let text = try { load_article(item, "")? } catch { e => fail ConfigError { message: e.message } }
+        assert text == "Heading\n\nBody text"
+    }
+}
+
+test "extract_load_article_github_readme" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/repos/acme/widget/readme", 200, "# Widget\n\nReadme body")
+        let item = Item {
+            source: "github",
+            external_id: "acme/widget",
+            url: "https://github.com/acme/widget",
+            topics: Vec.new<str>(),
+        }
+        let text = try { load_article(item, "tok")? } catch { e => fail ConfigError { message: e.message } }
+        assert text == "Widget\n\nReadme body"
+    }
+}
+
+test "extract_load_article_html_and_short_page" {
+    let long_body = ""
+    let i = 0u64
+    while i < 20 {
+        long_body.push("<p>This is a sufficiently long paragraph of article text number ${i}.</p>")
+        i += 1
+    }
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/page", 200, long_body)
+        http.ClientStubCtrl.on_get("/short", 200, "<p>too short</p>")
+        let long_item = Item { source: "hackernews", url: "https://example.com/page", topics: Vec.new<str>() }
+        let text = try { load_html_article(long_item.url)? } catch { e => fail ConfigError { message: e.message } }
+        assert text.contains("sufficiently long paragraph")
+        let short_item = Item { source: "hackernews", url: "https://example.com/short", topics: Vec.new<str>() }
+        match load_html_article(short_item.url) {
+            .Ok(_) => fail ConfigError { message: "short page should fail" },
+            .Err(e) => assert e.message == "Full text unavailable",
+        }
+    }
+}
+
+test "extract_nonspace_count" {
+    assert nonspace_count("  a b\nc  ") == 3
+    assert nonspace_count("   ") == 0
+}
+
+test "extract_html_links_visible_only_for_full_content" {
+    let html = "<p>See <a href=\"https://example.com/docs\">the docs</a> and <a href=\"/local\">local</a> and <a href=\"https://example.com/docs\">https://example.com/docs</a>.</p>"
+    let plain = extract_html_text(html.clone())
+    assert plain == "See the docs and local and https://example.com/docs."
+    let linked = extract_html_text_links(html)
+    assert linked.contains("the docs (https://example.com/docs)")
+    assert linked.contains("local")
+    assert !linked.contains("local (/local)")
+    // Autolink whose label equals the href is not duplicated.
+    assert linked.contains("https://example.com/docs.")
+}
+
+test "extract_html_apollo_article_region_drops_site_chrome" {
+    let src = """
+    <!DOCTYPE html>
+    <html><head><title>Site Title</title>
+    <script>var tracking = "featured";</script>
+    </head><body>
+    <div class="site-header">
+      <div class="header-nav-actions">
+        <div class="login-dropdown"><button>Log In</button><a href="https://example.com/signin">Sign In</a></div>
+        <nav class="main-menu"><a href="/home">Menu Home</a><a href="/wealth">Menu Wealth</a></nav>
+      </div>
+    </div>
+    <div id="cookie-consent-banner" class="cookie-banner">We use cookies to improve your experience.</div>
+    <article class="apollo-featured-item">
+      <h3>Featured Card Title</h3>
+      <p>Featured card teaser text.</p>
+    </article>
+    <main class="container responsivegrid">
+      <h1>US AI Compute to More Than Quintuple by 2028</h1>
+      <div class="blog-detail-content">
+        <div class="blog-detail-content-fragments">
+          <p>Projections point to a fivefold increase in the cumulative amount of compute delivered.</p>
+          <p>Second body paragraph explains the chart and the forecast horizon through 2028.</p>
+        </div>
+      </div>
+      <div class="blog-detail-info-share"><span>Share</span><a href="https://x.com/intent/post?url=x">Share on X</a></div>
+      <div role="complementary">Role complementary junk</div>
+      <section class="cmp-did-you-miss">
+        <span>View the Latest Spark</span>
+        <article><h4>Consumers Expect Stagflation</h4><a href="https://example.com/related">Related article link</a></article>
+      </section>
+      <a class="cta" href="https://example.com/content/dam/chart.pdf">Download high-res chart</a>
+    </main>
+    <div class="apollo-global-footer"><p>Footer legal text and disclosures.</p></div>
+    <div role="contentinfo">Role footer junk</div>
+    <div aria-hidden="true">Aria hidden junk</div>
+    </body></html>
+    """
+    let text = extract_html_text(src)
+    assert text.contains("US AI Compute to More Than Quintuple by 2028")
+    assert text.contains("Projections point to a fivefold increase")
+    assert text.contains("Second body paragraph")
+    assert text.contains("Download high-res chart")
+    assert !text.contains("Log In")
+    assert !text.contains("Sign In")
+    assert !text.contains("Menu Home")
+    assert !text.contains("Menu Wealth")
+    assert !text.contains("cookies")
+    assert !text.contains("Featured Card Title")
+    assert !text.contains("Featured card teaser")
+    assert !text.contains("Share on X")
+    assert !text.contains("Role complementary junk")
+    assert !text.contains("View the Latest Spark")
+    assert !text.contains("Consumers Expect Stagflation")
+    assert !text.contains("Footer legal")
+    assert !text.contains("Role footer junk")
+    assert !text.contains("Aria hidden junk")
+    assert !text.contains("Site Title")
+    assert !text.contains("tracking")
+    // Links inside chrome stay out; article links remain visible with their URL.
+    let linked = extract_html_text_links(src)
+    assert linked.contains("Download high-res chart (https://example.com/content/dam/chart.pdf)")
+    assert !linked.contains("Share on X")
+    assert !linked.contains("Sign In")
+}
+
+test "extract_html_skips_nested_chrome_balanced" {
+    let src = """
+    <div class="site-header">
+      <div class="inner"><div><p>Nested header junk</p></div></div>
+      <div class="logo">Logo text</div>
+    </div>
+    <div class="cookie-banner"><div><span>Cookie notice</span></div><div class="more"><div>Nested cookie text</div></div></div>
+    <div role="navigation">Role nav junk</div>
+    <div aria-label="Site search">Search junk</div>
+    <div aria-hidden="true">Aria hidden junk</div>
+    <div hidden>Hidden attribute junk</div>
+    <div id="global-footer">Footer id junk</div>
+    <div class="related-links">Related links junk</div>
+    <p>Real article text</p>
+    """
+    let text = extract_html_text(src)
+    assert text == "Real article text"
+    assert !text.contains("Nested header junk")
+    assert !text.contains("Logo text")
+    assert !text.contains("Cookie notice")
+    assert !text.contains("Nested cookie text")
+    assert !text.contains("Role nav junk")
+    assert !text.contains("Search junk")
+    assert !text.contains("Aria hidden junk")
+    assert !text.contains("Hidden attribute junk")
+    assert !text.contains("Footer id junk")
+    assert !text.contains("Related links junk")
+}
+
+test "extract_html_prefers_largest_article_over_small_cards" {
+    let src = """
+    <div class="sidebar"><h3>Sidebar Heading</h3></div>
+    <article class="apollo-featured-item">
+      <h3>Small Related Card</h3>
+      <p>Short related teaser text.</p>
+    </article>
+    <article class="apollo-featured-item">
+      <h3>Another Small Card</h3>
+      <p>Another teaser.</p>
+    </article>
+    <article class="main-story">
+      <h1>Main Article Headline</h1>
+      <p>Main article body paragraph that is much longer than the small teaser cards so it becomes the selected content region.</p>
+      <p>Second paragraph of the main article body with more supporting details.</p>
+    </article>
+    <div class="apollo-global-footer"><p>Footer text</p></div>
+    """
+    let text = extract_html_text(src)
+    assert text.contains("Main Article Headline")
+    assert text.contains("Main article body paragraph")
+    assert text.contains("Second paragraph")
+    assert !text.contains("Small Related Card")
+    assert !text.contains("Short related teaser")
+    assert !text.contains("Another Small Card")
+    assert !text.contains("Sidebar Heading")
+    assert !text.contains("Footer text")
+}
+
+test "extract_html_uses_content_container_hint_without_main" {
+    let src = """
+    <div class="site-header"><div class="logo">Header Logo</div></div>
+    <div class="entry-content">
+      <h1>Hinted Article Headline</h1>
+      <p>Hinted article body text.</p>
+    </div>
+    <div class="extra-links"><p>Extra copy outside content.</p></div>
+    """
+    let text = extract_html_text(src)
+    assert text.contains("Hinted Article Headline")
+    assert text.contains("Hinted article body text")
+    assert !text.contains("Header Logo")
+    assert !text.contains("Extra copy outside content")
+}

@@ -1,0 +1,473 @@
+namespace bloodnews
+
+test "config_defaults_from_template" {
+    let cfg = try { parse_config(DEFAULT_CONFIG)? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+    assert cfg.vault_root == DEFAULT_VAULT_ROOT
+    assert cfg.notes_dir == "news"
+    assert cfg.theme == "default"
+    assert cfg.refresh_on_start
+    assert cfg.max_age_days == 14
+    assert cfg.max_items == 500u64
+    assert cfg.hackernews && cfg.devto && cfg.github && cfg.dailydev && cfg.reddit && cfg.rss
+    assert cfg.reddit_subreddits.len() == 5
+    assert cfg.reddit_subreddits[0] == "LocalLLaMA"
+    assert cfg.github_queries.len() == 3
+    assert cfg.github_queries[0] == "created:>{7d} stars:>20"
+    assert cfg.rss_feeds.len() == 3
+    assert cfg.rss_feeds[0].name == "lobsters"
+    assert cfg.rss_feeds[0].url == "https://lobste.rs/rss"
+    assert cfg.rss_feeds[1].name == "huggingface"
+    assert cfg.rss_feeds[1].url == "https://huggingface.co/blog/feed.xml"
+    assert cfg.rss_feeds[2].name == "simonwillison"
+    assert cfg.rss_feeds[2].url == "https://simonwillison.net/atom/everything/"
+    assert cfg.llm_provider == "auto"
+    assert cfg.llm_order.len() == 4
+    assert cfg.llm_order[2] == "opencode"
+    assert cfg.llm_timeout_seconds == 120u64
+}
+
+test "config_unknown_keys_ignored_and_missing_llm_defaults" {
+    let text = """
+[vault]
+root = "/v"
+notes_dir = "notes"
+mystery = 1
+
+[app]
+whatever = "ignored"
+
+[llm]
+timeout_seconds = 42
+"""
+    let cfg = try { parse_config(text)? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+    assert cfg.vault_root == "/v"
+    assert cfg.notes_dir == "notes"
+    assert cfg.llm_provider == "auto"
+    assert cfg.llm_order.len() == 4
+    assert cfg.llm_timeout_seconds == 42u64
+    assert cfg.max_age_days == 14
+    assert cfg.theme == "default"
+}
+
+test "config_malformed_reports_line_and_column" {
+    let text = "[vault\nroot = \"/v\"\n"
+    match parse_config(text) {
+        .Ok(_) => fail ConfigError { message: "expected parse error" },
+        .Err(e) => {
+            assert e.line > 0 && e.col > 0
+            let msg = ConfigError.describe(e)
+            assert msg.contains("line ")
+            assert msg.contains("column ")
+        },
+    }
+}
+
+test "config_notes_dir_validation" {
+    let cases = ["", "/abs", "../up", "a/../b"]
+    for bad in cases {
+        let text = "[vault]\nnotes_dir = \"$bad\"\n"
+        match parse_config(text) {
+            .Ok(_) => fail ConfigError { message: "expected notes_dir rejection for $bad" },
+            .Err(e) => assert !e.message.is_empty(),
+        }
+    }
+    let ok = try { parse_config("[vault]\nnotes_dir = \"news/deep\"\n")? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+    assert ok.notes_dir == "news/deep"
+}
+
+test "config_paths_bloodnews_home" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("BLOODNEWS_HOME", "/tmp/bnhome")
+        let p = resolve_paths()
+        assert p.config_path == "/tmp/bnhome/config.toml"
+        assert p.db_path == "/tmp/bnhome/news.db"
+        assert p.cache_dir == "/tmp/bnhome/cache"
+        assert p.sandbox_dir == "/tmp/bnhome/cache/llm-sandbox"
+        assert p.secrets_dir == "/tmp/bnhome/secrets"
+        assert p.secrets_file == "/tmp/bnhome/secrets/credentials.toml"
+    }
+}
+
+test "config_paths_xdg_data_home" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "/data/root")
+        let p = resolve_paths()
+        assert p.db_path == "/data/root/bloodnews/news.db"
+        assert p.sandbox_dir.ends_with("/bloodnews/llm-sandbox")
+        assert p.config_path.ends_with("/bloodnews/config.toml")
+    }
+}
+
+test "config_paths_default_data_home" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Env.Test.set("XDG_DATA_HOME", "relative/path")
+        let p = resolve_paths()
+        assert p.db_path == "/home/tester/.local/share/bloodnews/news.db"
+    }
+}
+
+test "config_missing_file_is_created" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        let cfg = try { load_config("/cfg/bloodnews/config.toml")? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+        assert cfg.notes_dir == "news"
+        assert cfg.vault_root == "/home/tester/Documents/bloodnews-vault"
+        let written = std.sys.Fs.read_text("/cfg/bloodnews/config.toml")?
+        assert written.contains("[[rss]]")
+        assert written.contains("GITHUB_TOKEN")
+        assert written.contains("secrets/credentials.toml")
+    }
+}
+
+test "config_tilde_vault_root_expands_and_portable_template" {
+    assert !DEFAULT_CONFIG.contains("/Users/")
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all("/cfg/bloodnews")?
+        std.sys.Fs.write_atomic("/cfg/bloodnews/config.toml", "[vault]\nroot = \"~/Vault\"\n")?
+        let cfg = try { load_config("/cfg/bloodnews/config.toml")? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+        assert cfg.vault_root == "/home/tester/Vault"
+    }
+}
+
+test "config_existing_file_loaded" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/tester")
+        std.sys.Fs.make_dir_all("/cfg")?
+        std.sys.Fs.write_atomic("/cfg/config.toml", "[vault]\nroot = \"/vault\"\n[app]\nmax_items = 7\n")?
+        let cfg = try { load_config("/cfg/config.toml")? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+        assert cfg.vault_root == "/vault"
+        assert cfg.max_items == 7u64
+    }
+}
+
+
+test "config_llm_models_parse_and_persist" {
+    let cfg = try { parse_config("[llm]\nprovider = \"claude\"\n[llm.models]\nclaude = \"sonnet\"\nopencode = \"opencode-go/m1\"\n")? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+    assert cfg.llm_provider == "claude"
+    match cfg.llm_models.lookup("claude") {
+        .Some(m) => assert m == "sonnet",
+        .None => assert false,
+    }
+    match cfg.llm_models.lookup("opencode") {
+        .Some(m) => assert m == "opencode-go/m1",
+        .None => assert false,
+    }
+
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cfg")?
+        std.sys.Fs.write_atomic("/cfg/config.toml", DEFAULT_CONFIG)?
+        let models = Map.new<str, str>()
+        models.insert("opencode".clone(), "opencode-go/m1".clone())
+        match persist_llm_settings("/cfg/config.toml", "opencode", models) {
+            .Ok(_) => (),
+            .Err(e) => fail ConfigError { message: e.message },
+        }
+        let text = std.sys.Fs.read_text("/cfg/config.toml")?
+        let reloaded = try { parse_config(text)? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+        assert reloaded.llm_provider == "opencode"
+        match reloaded.llm_models.lookup("opencode") {
+            .Some(m) => assert m == "opencode-go/m1",
+            .None => assert false,
+        }
+        assert text.contains("Optional RSS bridge feeds")
+        assert text.contains("timeout_seconds = 120")
+    }
+}
+
+test "config_persist_source_flag_preserves_comments_and_rejects_unknown" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cfg")?
+        std.sys.Fs.write_atomic("/cfg/config.toml", DEFAULT_CONFIG)?
+        match persist_source_flag("/cfg/config.toml", "devto", false) {
+            .Ok(_) => (),
+            .Err(e) => fail ConfigError { message: e.message },
+        }
+        let text = std.sys.Fs.read_text("/cfg/config.toml")?
+        assert text.contains("Optional RSS bridge feeds")
+        assert text.contains("GITHUB_TOKEN")
+        let cfg = try { parse_config(text)? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+        assert !cfg.devto
+        assert cfg.hackernews
+        assert cfg.github
+        assert cfg.rss
+
+        let before = std.sys.Fs.read_text("/cfg/config.toml")?
+        match persist_source_flag("/cfg/config.toml", "mastodon", true) {
+            .Ok(_) => fail ConfigError { message: "unknown source must fail" },
+            .Err(e) => assert !e.message.is_empty(),
+        }
+        let after = std.sys.Fs.read_text("/cfg/config.toml")?
+        assert before == after
+
+        match persist_source_flag("/cfg/config.toml", "devto", true) {
+            .Ok(_) => (),
+            .Err(e) => fail ConfigError { message: e.message },
+        }
+        let final_text = std.sys.Fs.read_text("/cfg/config.toml")?
+        let reenabled = try { parse_config(final_text)? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+        assert reenabled.devto
+    }
+}
+
+test "config_persist_add_rss_feed_roundtrip_preserves_comments" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cfg")?
+        let base = "[vault]\nroot = \"/v\"\nnotes_dir = \"news\"\n# keep this comment\n[sources]\nrss = false"
+        std.sys.Fs.write_atomic("/cfg/config.toml", base)?
+        let feed_name = "My \"quoted\" \\ feed"
+        let feed_url = "https://feeds.example.com/rss.xml?x=1&y=2"
+        match persist_add_rss_feed("/cfg/config.toml", feed_name, feed_url) {
+            .Ok(_) => (),
+            .Err(e) => fail ConfigError { message: e.message },
+        }
+        let text = std.sys.Fs.read_text("/cfg/config.toml")?
+        assert text.contains("# keep this comment")
+        assert text.contains("[[rss]]")
+        let cfg = try { parse_config(text)? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+        assert cfg.rss
+        assert cfg.rss_feeds.len() == 1
+        assert cfg.rss_feeds[0].name == feed_name
+        assert cfg.rss_feeds[0].url == feed_url
+
+        match persist_add_rss_feed("/cfg/config.toml", "second", "http://example.org/atom.xml") {
+            .Ok(_) => (),
+            .Err(e) => fail ConfigError { message: e.message },
+        }
+        let text2 = std.sys.Fs.read_text("/cfg/config.toml")?
+        let cfg2 = try { parse_config(text2)? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+        assert cfg2.rss_feeds.len() == 2
+        assert cfg2.rss_feeds[0].name == feed_name
+        assert cfg2.rss_feeds[0].url == feed_url
+        assert cfg2.rss_feeds[1].name == "second"
+        assert cfg2.rss_feeds[1].url == "http://example.org/atom.xml"
+    }
+}
+
+test "config_theme_parse_rejects_invalid_and_normalizes" {
+    let ids = ["default", "tokyo-night", "catppuccin-mocha", "nord", "gruvbox", "dracula", "one-dark", "solarized-dark", "blood"]
+    for id in ids {
+        assert theme_allowed(id.clone())
+        let text = "[app]\ntheme = \"$id\"\n"
+        let cfg = try { parse_config(text)? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+        assert cfg.theme == id
+    }
+    let trimmed = try { parse_config("[app]\ntheme = \"  Tokyo-Night  \"\n")? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+    assert trimmed.theme == "tokyo-night"
+    let empty = try { parse_config("[app]\ntheme = \"\"\n")? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+    assert empty.theme == "default"
+    let missing = try { parse_config("[app]\nmax_items = 9\n")? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+    assert missing.theme == "default"
+
+    match parse_config("[app]\ntheme = \"neon\"\n") {
+        .Ok(_) => fail ConfigError { message: "unsupported theme must fail" },
+        .Err(e) => {
+            assert e.message.contains("app.theme")
+            assert e.message.contains("tokyo-night")
+            assert e.message.contains("blood")
+        },
+    }
+    match parse_config("[app]\ntheme = 3\n") {
+        .Ok(_) => fail ConfigError { message: "non-string theme must fail" },
+        .Err(e) => assert e.message.contains("app.theme must be a string"),
+    }
+    assert !theme_allowed("neon".clone())
+    assert !theme_allowed("".clone())
+    assert theme_display_name("default".clone()) == "Midnight"
+    assert theme_display_name("tokyo-night".clone()) == "Tokyo Night"
+    assert theme_display_name("catppuccin-mocha".clone()) == "Catppuccin Mocha"
+    assert theme_display_name("nord".clone()) == "Nord"
+    assert theme_display_name("gruvbox".clone()) == "Gruvbox Dark"
+    assert theme_display_name("dracula".clone()) == "Dracula"
+    assert theme_display_name("one-dark".clone()) == "One Dark"
+    assert theme_display_name("solarized-dark".clone()) == "Solarized Dark"
+    assert theme_display_name("blood".clone()) == "Blood"
+    assert theme_display_name("bogus".clone()) == "Midnight"
+}
+
+test "config_persist_theme_roundtrip_preserves_comments_and_inserts_key" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cfg")?
+        std.sys.Fs.write_atomic("/cfg/config.toml", DEFAULT_CONFIG)?
+        match persist_theme("/cfg/config.toml", "tokyo-night") {
+            .Ok(_) => (),
+            .Err(e) => fail ConfigError { message: e.message },
+        }
+        let text = std.sys.Fs.read_text("/cfg/config.toml")?
+        assert text.contains("Optional RSS bridge feeds")
+        assert text.contains("GITHUB_TOKEN")
+        let cfg = try { parse_config(text)? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+        assert cfg.theme == "tokyo-night"
+        assert cfg.max_items == 500u64
+        assert cfg.llm_provider == "auto"
+
+        match persist_theme("/cfg/config.toml", "  Blood  ") {
+            .Ok(_) => (),
+            .Err(e) => fail ConfigError { message: e.message },
+        }
+        let text2 = std.sys.Fs.read_text("/cfg/config.toml")?
+        let cfg2 = try { parse_config(text2)? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+        assert cfg2.theme == "blood"
+
+        match persist_theme("/cfg/config.toml", "neon") {
+            .Ok(_) => fail ConfigError { message: "unsupported theme must fail" },
+            .Err(e) => assert e.message.contains("app.theme"),
+        }
+        let after_bad = std.sys.Fs.read_text("/cfg/config.toml")?
+        assert after_bad == text2
+
+        match persist_theme("/cfg/config.toml", "") {
+            .Ok(_) => (),
+            .Err(e) => fail ConfigError { message: e.message },
+        }
+        let text3 = std.sys.Fs.read_text("/cfg/config.toml")?
+        let cfg3 = try { parse_config(text3)? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+        assert cfg3.theme == "default"
+
+        let base = "[vault]\nroot = \"/v\"\nnotes_dir = \"news\"\n# keep this comment\n"
+        std.sys.Fs.write_atomic("/cfg/insert.toml", base)?
+        match persist_theme("/cfg/insert.toml", "nord") {
+            .Ok(_) => (),
+            .Err(e) => fail ConfigError { message: e.message },
+        }
+        let inserted = std.sys.Fs.read_text("/cfg/insert.toml")?
+        assert inserted.contains("# keep this comment")
+        let cfg4 = try { parse_config(inserted)? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+        assert cfg4.theme == "nord"
+        assert cfg4.notes_dir == "news"
+    }
+}
+
+test "config_persist_add_rss_feed_rejects_invalid_input" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cfg")?
+        let base = "[vault]\nroot = \"/v\"\nnotes_dir = \"news\"\n[sources]\nrss = false\n"
+        std.sys.Fs.write_atomic("/cfg/config.toml", base)?
+        let long_buf = std.bytes.Bytes.with_capacity(70u64)
+        let i = 0u64
+        while i < 70u64 {
+            long_buf.push_byte('a')
+            i += 1u64
+        }
+        let long_name = long_buf.to_str() ?? ""
+        for bad_name in ["", "   ", "bad\nname", "bad\tname", long_name] {
+            match persist_add_rss_feed("/cfg/config.toml", bad_name, "https://example.com/feed.xml") {
+                .Ok(_) => fail ConfigError { message: "expected invalid feed name rejection" },
+                .Err(e) => assert !e.message.is_empty(),
+            }
+        }
+        for bad_url in ["", "ftp://example.com/feed.xml", "https://exa mple.com/feed.xml", "https://example.com/feed\n.xml", "https://example.com/feed\t.xml", "https://user:pass@example.com/feed.xml"] {
+            match persist_add_rss_feed("/cfg/config.toml", "valid", bad_url) {
+                .Ok(_) => fail ConfigError { message: "expected invalid feed url rejection" },
+                .Err(e) => assert !e.message.is_empty(),
+            }
+        }
+        let after = std.sys.Fs.read_text("/cfg/config.toml")?
+        assert after == base
+    }
+}
+
+test "config_x_defaults_parse_validation_clamps_and_persists_flag" {
+    let defaults = try { parse_config(DEFAULT_CONFIG)? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+    assert !defaults.x.enabled
+    assert defaults.x.accounts.len() == 0u64
+    assert defaults.x.queries.len() == 0u64
+    assert defaults.x.list_ids.len() == 0u64
+    assert defaults.x.max_results == 25u64
+    assert defaults.x.max_posts_per_refresh == 100u64
+    assert !defaults.x.include_replies && !defaults.x.include_retweets && !defaults.x.allow_ai
+
+    let good = """
+[sources]
+x = true
+[x]
+accounts = ["@Karpathy", "karpathy", "simonw"]
+queries = ["  (AI OR LLM) lang:en  ", "(AI OR LLM) lang:en"]
+list_ids = ["123", "123", "456"]
+max_results = 5
+max_posts_per_refresh = 5000
+include_replies = true
+include_retweets = true
+allow_ai = true
+"""
+    let cfg = try { parse_config(good)? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+    assert cfg.x.enabled
+    assert cfg.x.accounts.len() == 2u64
+    assert cfg.x.accounts[0] == "karpathy"
+    assert cfg.x.accounts[1] == "simonw"
+    assert cfg.x.queries.len() == 1u64
+    assert cfg.x.queries[0] == "(AI OR LLM) lang:en"
+    assert cfg.x.list_ids.len() == 2u64
+    assert cfg.x.max_results == 10u64
+    assert cfg.x.max_posts_per_refresh == 1000u64
+    assert cfg.x.include_replies && cfg.x.include_retweets && cfg.x.allow_ai
+
+    let high = try { parse_config("[x]\nmax_results = 999\nmax_posts_per_refresh = 0\n")? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+    assert high.x.max_results == 100u64
+    assert high.x.max_posts_per_refresh == 1u64
+
+    let bad_inputs = [
+        "[x]\naccounts = [\"bad-handle\"]\n",
+        "[x]\naccounts = [\"abcdefghijklmnopqrstu\"]\n",
+        "[x]\naccounts = [\"\"]\n",
+        "[x]\nqueries = [\"   \"]\n",
+        "[x]\nqueries = [\"bad\\u0007query\"]\n",
+        "[x]\nlist_ids = [\"abc\"]\n",
+        "[x]\nlist_ids = [\"\"]\n",
+        "[x]\nmax_results = \"25\"\n",
+        "[x]\nallow_ai = \"yes\"\n",
+    ]
+    for bad in bad_inputs {
+        match parse_config(bad) {
+            .Ok(_) => fail ConfigError { message: "expected invalid [x] config rejection: $bad" },
+            .Err(e) => assert !e.message.is_empty(),
+        }
+    }
+    let long_query = std.bytes.Bytes.with_capacity(520u64)
+    for i in 0..520u64 { long_query.push_byte('a') }
+    let lq = long_query.to_str() ?? ""
+    match parse_config("[x]\nqueries = [\"${lq}\"]\n") {
+        .Ok(_) => fail ConfigError { message: "too-long query must fail" },
+        .Err(e) => assert e.message.contains("512"),
+    }
+
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cfg")?
+        std.sys.Fs.write_atomic("/cfg/config.toml", DEFAULT_CONFIG)?
+        match persist_source_flag("/cfg/config.toml", "x", true) {
+            .Ok(_) => (),
+            .Err(e) => fail ConfigError { message: e.message },
+        }
+        let text = std.sys.Fs.read_text("/cfg/config.toml")?
+        assert text.contains("Optional RSS bridge feeds")
+        let saved = try { parse_config(text)? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+        assert saved.x.enabled
+        assert !saved.hackernews || saved.hackernews
+    }
+}
+
+test "config_ensure_private_dir_creates_and_tightens_directory" {
+    provide { std.sys.SystemFs, std.sys.Env.Test } {
+        let tmp = std.r#test.TempDir.with_prefix("bn-private-dir")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let dir = "${tmp.path()}/data/bloodnews"
+        std.sys.Fs.make_dir_all(dir.clone())?
+        assert ensure_private_dir(dir.clone())
+        let st = std.sys.Fs.stat(dir)?
+        assert st.kind == .Dir
+        assert (st.mode & 0o777u16) == 0o700u16
+    }
+}
+
+test "config_backup_and_reset_recovers_invalid_file" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Fs.make_dir_all("/cfg")?
+        std.sys.Fs.write_atomic("/cfg/config.toml", "[vault\nbroken = ")?
+        assert backup_and_reset_config("/cfg/config.toml") is .Ok(_)
+        assert std.sys.Fs.read_text("/cfg/config.toml.invalid")? == "[vault\nbroken = "
+        let cfg = try { load_config("/cfg/config.toml")? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+        assert cfg.retention_days == DEFAULT_RETENTION_DAYS
+    }
+}

@@ -1,0 +1,353 @@
+namespace bloodnews
+
+priv fn mk_item(source: str, canonical: str, title: str, published_at: i64, engagement: i64) -> Item {
+    Item {
+        source: source.clone(),
+        external_id: canonical.clone(),
+        url: canonical.clone(),
+        canonical_url: canonical.clone(),
+        title: title.clone(),
+        summary: "summary",
+        author: "author",
+        tags: ["news"].to_vec(),
+        topics: topics_for(Vec.new<str>(), title, ""),
+        published_at,
+        engagement,
+    }
+}
+
+priv fn count_items() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM items".scalar<i64>()?
+}
+
+test "db_upsert_dedupe_keeps_one_row_and_max_engagement" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        let now = 1000000i64
+        let a = mk_item("hackernews", "https://example.com/a", "AI news", now - 3600, 5)
+        let list = Vec.new<Item>()
+        list.push(a)
+        let n1 = ingest(list, now, 14)?
+        assert n1 == 1u64
+        assert count_items()? == 1
+
+        let b = mk_item("devto", "https://example.com/a", "Duplicate", now - 1800, 3)
+        let list2 = Vec.new<Item>()
+        list2.push(b)
+        let n2 = ingest(list2, now + 100, 14)?
+        assert n2 == 0u64
+        assert count_items()? == 1
+        let row = load_items()?
+        assert row.len() == 1
+        assert row[0].engagement == 5
+        assert row[0].source == "hackernews"
+        assert row[0].fetched_at == now + 100
+
+        let c = mk_item("devto", "https://example.com/a", "Duplicate", now - 1800, 9)
+        let list3 = Vec.new<Item>()
+        list3.push(c)
+        let n3 = ingest(list3, now + 200, 14)?
+        assert n3 == 0u64
+        let row2 = load_items()?
+        assert row2[0].engagement == 9
+        assert row2[0].fetched_at == now + 200
+    }
+}
+
+test "db_old_items_skipped_unless_existing" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        let now = 2000000i64
+        let old = mk_item("hackernews", "https://example.com/old", "Old AI news", now - 20 * 86400, 1)
+        let list = Vec.new<Item>()
+        list.push(old)
+        let n = ingest(list, now, 14)?
+        assert n == 0u64
+        assert count_items()? == 0
+
+        // Existing rows still get engagement/fetched_at updates even when old.
+        migrate()?
+        let old2 = mk_item("hackernews", "https://example.com/old", "Old AI news", now - 20 * 86400, 1)
+        let keep = Vec.new<Item>()
+        keep.push(old2)
+        let n0 = ingest(keep, now, 0)?
+        assert n0 == 1u64
+
+        let old3 = mk_item("hackernews", "https://example.com/old", "Old AI news", now - 25 * 86400, 7)
+        let upd = Vec.new<Item>()
+        upd.push(old3)
+        let n2 = ingest(upd, now + 50, 14)?
+        assert n2 == 0u64
+        let row = load_items()?
+        assert row.len() == 1
+        assert row[0].engagement == 7
+        assert row[0].fetched_at == now + 50
+    }
+}
+
+test "db_affinity_clamps_and_deletes_zero_rows" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        let i = 0u64
+        while i < 12 {
+            bump_affinity("source", "hackernews", 1)?
+            i += 1
+        }
+        let (source_w, _) = load_affinity()?
+        assert source_w.lookup("hackernews") == .Some(10i64)
+
+        let j = 0u64
+        while j < 15 {
+            bump_affinity("source", "hackernews", -1)?
+            j += 1
+        }
+        let (source_w2, _) = load_affinity()?
+        assert source_w2.lookup("hackernews") == .None
+        let n: i64 = sql"SELECT count(*) FROM affinity".scalar<i64>()?
+        assert n == 0
+    }
+}
+
+test "db_star_toggle_and_delete_affinity" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        let now = 3000000i64
+        let it = mk_item("hackernews", "https://example.com/star", "Local LLM agents", now - 100, 2)
+        it.topics = ["ai", "coding"].to_vec()
+        let input = Vec.new<Item>()
+        input.push(it)
+        let _ = ingest(input, now, 14)?
+        let rows = load_items()?
+        let id = rows[0].id
+
+        let starred = toggle_star(id)?
+        assert starred
+        let (sw, tw) = load_affinity()?
+        assert sw.lookup("hackernews") == .Some(1i64)
+        assert tw.lookup("ai") == .Some(1i64)
+        assert tw.lookup("coding") == .Some(1i64)
+        let row = load_item(id)?
+        let .Some(starred_row) = row else { fail ConfigError { message: "missing row" } }
+        assert starred_row.starred
+
+        let unstarred = toggle_star(id)?
+        assert !unstarred
+        let (sw2, tw2) = load_affinity()?
+        assert sw2.lookup("hackernews") == .None
+        assert tw2.lookup("ai") == .None
+
+        // Star again then delete: affinity removed, row tombstoned.
+        let _ = toggle_star(id)?
+        let (sw3, _) = load_affinity()?
+        assert sw3.lookup("hackernews") == .Some(1i64)
+        let deleted = delete_row(id, now)?
+        assert deleted
+        assert count_items()? == 0
+        let (sw4, tw4) = load_affinity()?
+        assert sw4.lookup("hackernews") == .None
+        assert tw4.lookup("ai") == .None
+        let dismissed: i64 = sql"SELECT count(*) FROM dismissed WHERE canonical_url = ${"https://example.com/star"}".scalar<i64>()?
+        assert dismissed == 1
+
+        // Dismissed URL is never reinserted.
+        let again = mk_item("hackernews", "https://example.com/star", "again", now, 1)
+        let input2 = Vec.new<Item>()
+        input2.push(again)
+        let n = ingest(input2, now + 10, 14)?
+        assert n == 0u64
+        assert count_items()? == 0
+        assert !delete_row(id, now)?
+    }
+}
+
+test "db_briefs_exact_day_and_provider" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        assert get_brief("2026-01-01", "claude")? == ""
+        put_brief("2026-01-01", "claude", "brief one", 100)?
+        assert get_brief("2026-01-01", "claude")? == "brief one"
+        assert get_brief("2026-01-01", "gemini")? == ""
+        assert get_brief("2026-01-02", "claude")? == ""
+        put_brief("2026-01-01", "claude", "fresh", 200)?
+        assert get_brief("2026-01-01", "claude")? == "fresh"
+    }
+}
+
+test "db_flags_and_payload_updates" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        let now = 4000000i64
+        let input = Vec.new<Item>()
+        input.push(mk_item("github", "https://github.com/x/y", "AI agents toolkit", now, 100))
+        let _ = ingest(input, now, 14)?
+        let rows = load_items()?
+        let id = rows[0].id
+        mark_read(id)?
+        mark_saved(id, "/vault/news/2026-01-01.md")?
+        set_content(id, "Full body", now + 5)?
+        set_summary(id, "TL;DR: good", "claude", now + 10)?
+        let row = load_item(id)?
+        let .Some(x) = row else { fail ConfigError { message: "missing" } }
+        assert x.read
+        assert x.saved
+        assert x.saved_path == "/vault/news/2026-01-01.md"
+        assert x.content_text == "Full body"
+        assert x.content_fetched_at == now + 5
+        assert x.ai_summary == "TL;DR: good"
+        assert x.ai_provider == "claude"
+        assert x.ai_at == now + 10
+    }
+}
+
+test "db_load_views_caps_and_stars_first" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        let now = 5000000i64
+        let list = Vec.new<Item>()
+        let i = 0u64
+        while i < 6 {
+            list.push(mk_item("hackernews", "https://example.com/$i", "Item $i", now - (i * 3600).to_i64(), 0))
+            i += 1
+        }
+        let _ = ingest(list, now, 14)?
+        let rows = load_items()?
+        let target = rows[0].id
+        let _ = toggle_star(target)?
+        let views = load_views(3, now)?
+        assert views.len() == 3
+        assert views[0].item.id == target
+        assert views[0].score >= 1000.0
+    }
+}
+
+test "db_source_cursors_roundtrip_and_update" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        assert load_cursors()?.len() == 0u64
+        let updates = Vec.new<CursorEntry>()
+        updates.push(CursorEntry { key: "x:query:0".clone(), value: "111".clone() })
+        updates.push(CursorEntry { key: "x:uid:karpathy".clone(), value: "123".clone() })
+        save_cursors(updates, 1000)?
+        let loaded = load_cursors()?
+        assert loaded.len() == 2u64
+        let m = Map.new<str, str>()
+        for c in loaded { m.insert(c.key.clone(), c.value.clone()) }
+        assert m.lookup("x:query:0".clone()) == .Some("111".clone())
+        assert m.lookup("x:uid:karpathy".clone()) == .Some("123".clone())
+
+        let next = Vec.new<CursorEntry>()
+        next.push(CursorEntry { key: "x:query:0".clone(), value: "222".clone() })
+        save_cursors(next, 2000)?
+        let loaded2 = load_cursors()?
+        assert loaded2.len() == 2u64
+        let m2 = Map.new<str, str>()
+        for c in loaded2 { m2.insert(c.key.clone(), c.value.clone()) }
+        assert m2.lookup("x:query:0".clone()) == .Some("222".clone())
+        assert m2.lookup("x:uid:karpathy".clone()) == .Some("123".clone())
+
+        // An empty value deletes the cursor row.
+        let clears = Vec.new<CursorEntry>()
+        clears.push(CursorEntry { key: "x:uid:karpathy".clone(), value: "".clone() })
+        save_cursors(clears, 3000)?
+        let loaded3 = load_cursors()?
+        assert loaded3.len() == 1u64
+        assert loaded3[0].key == "x:query:0"
+    }
+}
+
+test "db_ingest_and_save_cursors_commit_together" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        let now = 1000000i64
+        let it = mk_item("rss:test", "https://example.com/feed-item", "Feed item", now - 60, 0)
+        it.content_text = "feed body".clone()
+        it.content_fetched_at = 999i64
+        let list = Vec.new<Item>()
+        list.push(it)
+        let cursors = Vec.new<CursorEntry>()
+        cursors.push(CursorEntry { key: "x:query:0".clone(), value: "123".clone() })
+        let inserted = ingest_and_save_cursors(list, now, 14, cursors)?
+        assert inserted == 1u64
+        let rows = load_items()?
+        assert rows.len() == 1u64
+        assert rows[0].content_fetched_at == 999i64
+        let saved = load_cursors()?
+        assert saved.len() == 1u64
+        assert saved[0].key == "x:query:0"
+        assert saved[0].value == "123"
+    }
+}
+
+test "db_schema_version_and_newer_migration_failure" {
+    provide { sql.sqlite.Memory, std.sys.Clock.Fixed } {
+        migrate()?
+        assert sql.sqlite.Sqlite.pragma_i64("user_version")? == SCHEMA_VERSION
+        sql.sqlite.Sqlite.pragma_exec("user_version = 99")?
+        let failed = false
+        try {
+            migrate()?
+        } catch {
+            _ => failed = true
+        }
+        assert failed
+    }
+}
+
+test "db_prune_keeps_saved_starred_and_view_is_bounded" {
+    provide { std.sys.Clock.Fixed, sql.sqlite.Memory } {
+        migrate()?
+        let now = 100000000i64
+        let old = now - 120i64 * 86400i64
+        let keep_saved = mk_item("hackernews", "https://example.com/saved", "Saved old", old, 0)
+        keep_saved.saved = true
+        let keep_starred = mk_item("hackernews", "https://example.com/starred", "Starred old", old, 0)
+        keep_starred.starred = true
+        let drop = mk_item("hackernews", "https://example.com/drop", "Drop old", old, 0)
+        let recent = mk_item("hackernews", "https://example.com/recent", "Recent", now - 60, 0)
+        recent.content_text = std.text.with_capacity(1200u64)
+        for i in 0..1200u64 { recent.content_text.push("x") }
+        let list = Vec.new<Item>()
+        list.push(keep_saved)
+        list.push(keep_starred)
+        list.push(drop)
+        list.push(recent)
+        let _ = ingest(list, now, 0)?
+        let stored = load_items()?
+        for row in stored {
+            if row.canonical_url == "https://example.com/saved" {
+                mark_saved(row.id, "/tmp/saved.md".clone())?
+            } else if row.canonical_url == "https://example.com/starred" {
+                let _ = toggle_star(row.id)?
+            }
+        }
+        let deleted = prune_items(now, 90)?
+        assert deleted == 1u64
+        let rows = load_items()?
+        assert rows.len() == 3u64
+        let views = load_views_window(10, now, 90)?
+        assert views.len() == 3u64
+        for v in views {
+            if v.item.canonical_url == "https://example.com/recent" {
+                assert std.text.char_count(v.item.content_text) == VIEW_CONTENT_CHARS
+            }
+        }
+    }
+}
+
+test "db_file_open_with_readers_and_atomic_ingest" {
+    provide { std.sys.SystemFs, std.sys.Clock.Fixed, std.sys.Env.Test } {
+        let tmp = std.r#test.TempDir.with_prefix("bn-db-readers")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let db_path = "${tmp.path()}/news.db"
+        provide { sql.sqlite.Open(db_path.clone(), readers: 2u64, busy_ms: 5_000u64) } {
+            migrate()?
+            let now = 1000000i64
+            let it = mk_item("hackernews", "https://example.com/reader-test", "Reader test", now - 60, 2)
+            let list = Vec.new<Item>()
+            list.push(it)
+            let inserted = ingest(list, now, 14)?
+            assert inserted == 1u64
+            assert load_items()?.len() == 1u64
+        }
+    }
+}

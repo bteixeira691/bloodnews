@@ -1,0 +1,898 @@
+namespace bloodnews
+
+pub const DEFAULT_VAULT_ROOT: str = "~/Documents/bloodnews-vault"
+pub const NOTES_DIR_DEFAULT: str = "news"
+pub const DEFAULT_MAX_AGE_DAYS: i64 = 14
+pub const DEFAULT_MAX_ITEMS: u64 = 500
+pub const DEFAULT_RETENTION_DAYS: i64 = 90
+pub const MAX_RETENTION_DAYS: i64 = 3650
+pub const DEFAULT_LLM_PROVIDER: str = "auto"
+pub const DEFAULT_LLM_TIMEOUT_SECONDS: u64 = 120
+pub const DEFAULT_THEME: str = "default"
+pub const THEME_IDS: str = "default, tokyo-night, catppuccin-mocha, nord, gruvbox, dracula, one-dark, solarized-dark, blood"
+pub const DEFAULT_X_MAX_RESULTS: u64 = 25u64
+pub const DEFAULT_X_MAX_POSTS: u64 = 100u64
+pub const X_MAX_QUERY_CHARS: u64 = 512u64
+pub const X_MAX_ACCOUNTS: u64 = 100u64
+pub const X_MAX_QUERIES: u64 = 20u64
+pub const X_MAX_LISTS: u64 = 20u64
+
+pub const DEFAULT_CONFIG: str = """
+[vault]
+# Point this at your Obsidian vault; a leading ~/ expands to your home directory.
+root = "~/Documents/bloodnews-vault"
+notes_dir = "news"
+
+[app]
+refresh_on_start = true
+max_age_days = 14
+max_items = 500
+# Unstarred/unsaved items older than this are pruned from the local cache.
+retention_days = 90
+# UI theme: default, tokyo-night, catppuccin-mocha, nord, gruvbox, dracula, one-dark, solarized-dark, blood
+theme = "default"
+
+[sources]
+hackernews = true
+devto = true
+github = true
+dailydev = true
+reddit = true
+rss = true
+# Opt-in paid X (Twitter) API source. Requires X_BEARER_TOKEN and [x] targets below.
+x = false
+reddit_subreddits = ["LocalLLaMA", "MachineLearning", "programming", "rust", "selfhosted"]
+github_queries = [
+  "created:>{7d} stars:>20",
+  "topic:llm pushed:>{7d} stars:>200",
+  "topic:ai-agents pushed:>{7d} stars:>100",
+]
+
+[[rss]]
+name = "lobsters"
+url = "https://lobste.rs/rss"
+
+[[rss]]
+name = "huggingface"
+url = "https://huggingface.co/blog/feed.xml"
+
+[[rss]]
+name = "simonwillison"
+url = "https://simonwillison.net/atom/everything/"
+
+[llm]
+provider = "auto"
+order = ["claude", "gemini", "opencode", "openai"]
+timeout_seconds = 120
+
+# --- Optional X (Twitter) API source ---
+# The official X API is paid pay-per-use (about $0.005 per Post read; there is
+# no general free read tier for new developers). X stays off until [sources]
+# x = true, X_BEARER_TOKEN is set, and [x] lists accounts, queries or list_ids.
+# Accounts are resolved to numeric IDs once and cached; polling uses since_id.
+#
+# [x]
+# accounts = ["karpathy", "simonw", "OpenAI"]
+# queries = ["(AI OR LLM OR agent OR Claude) lang:en -is:retweet -is:reply"]
+# list_ids = ["1234567890123456789"]
+# max_results = 25
+# max_posts_per_refresh = 100
+# include_replies = false
+# include_retweets = false
+# allow_ai = false   # opt in before sending X Post text to AI CLIs
+
+# --- Optional RSS bridge feeds ---
+# X, Reddit, LinkedIn and Facebook can also be read through user-chosen
+# RSS/Atom bridge URLs (for example your own RSSHub instance). Never put
+# browser cookies or API tokens in this file. For X with no API billing, an
+# RSS bridge is the zero-code path; scraping and Nitter are not supported.
+#
+# [[rss]]
+# name = "x"
+# url = "https://your-rsshub.example.com/twitter/user/yourhandle"
+#
+# [[rss]]
+# name = "reddit-bridge"
+# url = "https://your-rsshub.example.com/reddit/r/LocalLLaMA/hot"
+#
+# [[rss]]
+# name = "linkedin"
+# url = "https://your-rsshub.example.com/linkedin/company/yourcompany"
+#
+# [[rss]]
+# name = "facebook"
+# url = "https://your-rsshub.example.com/facebook/page/yourpage"
+#
+# --- API tokens (never put tokens in this file) ---
+# Tokens live in secrets/credentials.toml next to this config file (mode 0600
+# inside a 0700 directory, created automatically on first run) or in environment
+# variables, which override the file. Missing keys are skipped with a status row.
+# GITHUB_TOKEN           optional: higher GitHub API limits (falls back to `gh auth token`)
+# DAILY_DEV_TOKEN        required for daily.dev; the source is skipped without it
+# REDDIT_CLIENT_ID       Reddit OAuth client id (with REDDIT_CLIENT_SECRET)
+# REDDIT_CLIENT_SECRET   Reddit OAuth client secret
+# X_BEARER_TOKEN         required for the opt-in X source; paid X API app-only Bearer token
+"""
+
+/// One configured RSS/Atom feed.
+pub struct RssFeed {
+    pub name: str = ""
+    pub url: str = ""
+}
+
+/// Opt-in X (Twitter) Bearer-token source settings.
+pub struct XConfig {
+    pub enabled: bool = false
+    pub accounts: Vec<str> = Vec.new<str>()
+    pub queries: Vec<str> = Vec.new<str>()
+    pub list_ids: Vec<str> = Vec.new<str>()
+    pub max_results: u64 = DEFAULT_X_MAX_RESULTS
+    pub max_posts_per_refresh: u64 = DEFAULT_X_MAX_POSTS
+    pub include_replies: bool = false
+    pub include_retweets: bool = false
+    pub allow_ai: bool = false
+}
+
+/// Ensure `path` is an owner-only directory (create if missing, tighten if present).
+pub fn ensure_private_dir(path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return false }
+    let exists = try { std.sys.Fs.exists(path)? } catch { _ => false }
+    if exists {
+        let st = try { std.sys.Fs.stat(path)? } catch { _ => return false }
+        if st.kind != .Dir { return false }
+        let fd = try { std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlockNoFollow)? } catch { _ => return false }
+        let changed = try { std.sys.set_file_mode(fd, 0o700u32)?; true } catch { _ => false }
+        let closed = try { std.sys.Fs.close(move fd)?; true } catch { _ => false }
+        return changed && closed
+    }
+    let parent = try { std.path.parent(path)? } catch { _ => "" }
+    if !parent.is_empty() {
+        let made = try { std.sys.Fs.make_dir_all(parent)?; true } catch { _ => false }
+        if !made { return false }
+    }
+    let created = try { std.sys.Fs.create_dir_mode(path, 0o700u32)?; true } catch { _ => false }
+    if created { return true }
+    return false
+}
+
+/// Best-effort tighten an existing regular file to owner-only permissions.
+pub fn harden_private_file(path: str) needs { std.sys.Fs } {
+    let fd = try { std.sys.Fs.open(path, std.sys.OpenHow.Read)? } catch { _ => return }
+    let changed = try { std.sys.set_file_mode(fd, 0o600u32)?; true } catch { _ => false }
+    let closed = try { std.sys.Fs.close(move fd)?; true } catch { _ => false }
+    let _ = changed && closed
+}
+
+/// Resolved runtime paths for this process.
+pub struct Paths {
+    pub config_path: str = ""
+    pub db_path: str = ""
+    pub cache_dir: str = ""
+    pub sandbox_dir: str = ""
+    pub secrets_dir: str = ""
+    pub secrets_file: str = ""
+}
+
+/// Loaded configuration (flat, already validated).
+pub struct Config {
+    pub vault_root: str = DEFAULT_VAULT_ROOT
+    pub notes_dir: str = NOTES_DIR_DEFAULT
+    pub theme: str = DEFAULT_THEME
+    pub refresh_on_start: bool = true
+    pub max_age_days: i64 = DEFAULT_MAX_AGE_DAYS
+    pub max_items: u64 = DEFAULT_MAX_ITEMS
+    pub retention_days: i64 = DEFAULT_RETENTION_DAYS
+    pub hackernews: bool = true
+    pub devto: bool = true
+    pub github: bool = true
+    pub dailydev: bool = true
+    pub reddit: bool = true
+    pub rss: bool = true
+    pub x: XConfig = XConfig {}
+    pub reddit_subreddits: Vec<str> = Vec.new<str>()
+    pub github_queries: Vec<str> = Vec.new<str>()
+    pub rss_feeds: Vec<RssFeed> = Vec.new<RssFeed>()
+    pub llm_provider: str = DEFAULT_LLM_PROVIDER
+    pub llm_order: Vec<str> = Vec.new<str>()
+    pub llm_timeout_seconds: u64 = DEFAULT_LLM_TIMEOUT_SECONDS
+    pub llm_models: Map<str, str> = Map.new<str, str>()
+}
+
+/// A configuration failure, with TOML line/column when parsing failed.
+pub struct ConfigError {
+    pub line: u64 = 0
+    pub col: u64 = 0
+    pub message: str = ""
+}
+
+pub fn ConfigError.describe(e: ConfigError) -> str {
+    if e.line > 0 {
+        "config error at line ${e.line}, column ${e.col}: ${e.message}"
+    } else {
+        "config error: ${e.message}"
+    }
+}
+
+pub fn default_subreddits() -> Vec<str> {
+    let v = Vec.with_capacity<str>(5u64)
+    v.push("LocalLLaMA".clone())
+    v.push("MachineLearning".clone())
+    v.push("programming".clone())
+    v.push("rust".clone())
+    v.push("selfhosted".clone())
+    v
+}
+
+pub fn default_github_queries() -> Vec<str> {
+    let v = Vec.with_capacity<str>(3u64)
+    v.push("created:>{7d} stars:>20".clone())
+    v.push("topic:llm pushed:>{7d} stars:>200".clone())
+    v.push("topic:ai-agents pushed:>{7d} stars:>100".clone())
+    v
+}
+
+pub fn theme_allowed(theme: str) -> bool {
+    if theme == "default" { return true }
+    if theme == "tokyo-night" { return true }
+    if theme == "catppuccin-mocha" { return true }
+    if theme == "nord" { return true }
+    if theme == "gruvbox" { return true }
+    if theme == "dracula" { return true }
+    if theme == "one-dark" { return true }
+    if theme == "solarized-dark" { return true }
+    if theme == "blood" { return true }
+    return false
+}
+
+pub fn theme_display_name(theme: str) -> str {
+    if theme == "tokyo-night" { return "Tokyo Night".clone() }
+    if theme == "catppuccin-mocha" { return "Catppuccin Mocha".clone() }
+    if theme == "nord" { return "Nord".clone() }
+    if theme == "gruvbox" { return "Gruvbox Dark".clone() }
+    if theme == "dracula" { return "Dracula".clone() }
+    if theme == "one-dark" { return "One Dark".clone() }
+    if theme == "solarized-dark" { return "Solarized Dark".clone() }
+    if theme == "blood" { return "Blood".clone() }
+    return "Midnight".clone()
+}
+
+pub fn default_llm_order() -> Vec<str> {
+    let v = Vec.with_capacity<str>(4u64)
+    v.push("claude".clone())
+    v.push("gemini".clone())
+    v.push("opencode".clone())
+    v.push("openai".clone())
+    v
+}
+
+pub fn Config.defaults() -> Config {
+    Config {
+        vault_root: DEFAULT_VAULT_ROOT.clone(),
+        notes_dir: NOTES_DIR_DEFAULT.clone(),
+        theme: DEFAULT_THEME.clone(),
+        refresh_on_start: true,
+        max_age_days: DEFAULT_MAX_AGE_DAYS,
+        max_items: DEFAULT_MAX_ITEMS,
+        retention_days: DEFAULT_RETENTION_DAYS,
+        hackernews: true,
+        devto: true,
+        github: true,
+        dailydev: true,
+        reddit: true,
+        rss: true,
+        x: XConfig {},
+        reddit_subreddits: default_subreddits(),
+        github_queries: default_github_queries(),
+        rss_feeds: Vec.new<RssFeed>(),
+        llm_provider: DEFAULT_LLM_PROVIDER.clone(),
+        llm_order: default_llm_order(),
+        llm_timeout_seconds: DEFAULT_LLM_TIMEOUT_SECONDS,
+        llm_models: Map.new<str, str>(),
+    }
+}
+
+/// Resolve config/DB/cache/sandbox paths from env. Never touches the filesystem.
+pub fn resolve_paths() -> Paths needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("BLOODNEWS_HOME") is .Some(home) {
+        let cache = "$home/cache"
+        let secrets_dir = "$home/secrets"
+        return Paths {
+            config_path: "$home/config.toml",
+            db_path: "$home/news.db",
+            cache_dir: cache,
+            sandbox_dir: "${cache}/llm-sandbox",
+            secrets_dir,
+            secrets_file: "${secrets_dir}/credentials.toml",
+        }
+    }
+    let home = std.sys.home_dir() ?? "/tmp"
+    let config_root = std.sys.config_dir() ?? "${home}/.config"
+    let cache_root = std.sys.cache_dir() ?? "${home}/.cache"
+    let data_root = if std.sys.Env.var_non_empty("XDG_DATA_HOME") is .Some(x) {
+        if x.starts_with("/") { x } else { "${home}/.local/share" }
+    } else {
+        "${home}/.local/share"
+    }
+    let cache_dir = "${cache_root}/bloodnews"
+    let secrets_dir = "${config_root}/bloodnews/secrets"
+    Paths {
+        config_path: "${config_root}/bloodnews/config.toml",
+        db_path: "${data_root}/bloodnews/news.db",
+        cache_dir,
+        sandbox_dir: "${cache_dir}/llm-sandbox",
+        secrets_dir,
+        secrets_file: "${secrets_dir}/credentials.toml",
+    }
+}
+
+/// Expand a leading `~/` to the current user's home directory.
+pub fn expand_home(path: str) -> str needs { std.sys.Env } {
+    if path == "~" {
+        return std.sys.home_dir() ?? path.clone()
+    }
+    if path.starts_with("~/") {
+        let home = std.sys.home_dir() ?? ""
+        if !home.is_empty() {
+            return "${home}${path[1..]}"
+        }
+    }
+    return path.clone()
+}
+
+/// Inverse of [[expand_home]]: abbreviate the home prefix as `~/` for portable config files.
+pub fn collapse_home(path: str) -> str needs { std.sys.Env } {
+    let home = std.sys.home_dir() ?? ""
+    if !home.is_empty() {
+        if path == home { return "~".clone() }
+        if path.starts_with("${home}/") {
+            return "~${path[home.len()..]}"
+        }
+    }
+    return path.clone()
+}
+
+/// Preserve an unreadable/invalid config at `<path>.invalid` and restore defaults.
+pub fn backup_and_reset_config(path: str) -> Result<(), ConfigError> needs { std.sys.Fs } {
+    let existing = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return .Err(ConfigError { message: "cannot read config file: ${path}" }),
+        std.Malformed { .. } => return .Err(ConfigError { message: "config file is not valid UTF-8: ${path}" }),
+    }
+    let backup = "${path}.invalid"
+    let wrote_backup = try { std.sys.Fs.write_atomic(backup, existing)?; true } catch { _ => false }
+    if !wrote_backup {
+        return .Err(ConfigError { message: "cannot back up invalid config to ${backup}" })
+    }
+    let reset = try { std.sys.Fs.write_atomic(path, DEFAULT_CONFIG)?; true } catch { _ => false }
+    if !reset {
+        return .Err(ConfigError { message: "cannot restore default config: ${path}" })
+    }
+    return .Ok(())
+}
+
+/// Ensure the config file exists (creating it from the default template) and load it.
+pub fn load_config(path: str) -> Result<Config, ConfigError> needs { std.sys.Fs, std.sys.Env } {
+    if !try { std.sys.Fs.exists(path)? } catch { _ => false } {
+        let parent = try { std.path.parent(path)? } catch { _ => "" }
+        if !parent.is_empty() {
+            let made = try { std.sys.Fs.make_dir_all(parent)? } catch { e => return .Err(ConfigError { message: "cannot create config directory: ${e}" }) }
+            let _ = made
+        }
+        let wrote = try { std.sys.Fs.write_atomic(path, DEFAULT_CONFIG)? } catch { e => return .Err(ConfigError { message: "cannot write default config: ${e}" }) }
+        let _ = wrote
+    }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return .Err(ConfigError { message: "cannot read config file: ${path}" }),
+        std.Malformed { .. } => return .Err(ConfigError { message: "config file is not valid UTF-8: ${path}" }),
+    }
+    match parse_config(text) {
+        .Ok(cfg) => {
+            cfg.vault_root = expand_home(cfg.vault_root)
+            return .Ok(cfg)
+        },
+        .Err(e) => return .Err(e),
+    }
+}
+
+priv fn get_field(v: toml.Value, key: str) -> Option<toml.Value> {
+    if v is .Table { entries } {
+        for e in entries {
+            if e.key == key {
+                return .Some(e.value.clone())
+            }
+        }
+    }
+    Option.None
+}
+
+priv fn get_str(v: toml.Value, key: str, field: str) -> Result<Option<str>, ConfigError> {
+    match get_field(v, key) {
+        .None => .Ok(Option.None),
+        .Some(found) => {
+            if found is .Str(v) {
+                return .Ok(.Some(v.clone()))
+            }
+            return .Err(ConfigError { message: "${field} must be a string" })
+        },
+    }
+}
+
+priv fn get_bool(v: toml.Value, key: str, field: str) -> Result<Option<bool>, ConfigError> {
+    match get_field(v, key) {
+        .None => .Ok(Option.None),
+        .Some(found) => {
+            if found is .Bool(v) {
+                return .Ok(.Some(v))
+            }
+            return .Err(ConfigError { message: "${field} must be true or false" })
+        },
+    }
+}
+
+priv fn get_int(v: toml.Value, key: str, field: str) -> Result<Option<i64>, ConfigError> {
+    match get_field(v, key) {
+        .None => .Ok(Option.None),
+        .Some(found) => {
+            if found is .Int(v) {
+                return .Ok(.Some(v))
+            }
+            return .Err(ConfigError { message: "${field} must be an integer" })
+        },
+    }
+}
+
+priv fn get_str_list(v: toml.Value, key: str, field: str) -> Result<Option<Vec<str>>, ConfigError> {
+    match get_field(v, key) {
+        .None => .Ok(Option.None),
+        .Some(found) => {
+            if found is .Array { items } {
+                let out = Vec.with_capacity<str>(items.len())
+                for item in items {
+                    if item is .Str(v) {
+                        out.push(v.clone())
+                    } else {
+                        return .Err(ConfigError { message: "${field} must be an array of strings" })
+                    }
+                }
+                return .Ok(.Some(out))
+            }
+            return .Err(ConfigError { message: "${field} must be an array of strings" })
+        },
+    }
+}
+
+pub fn validate_notes_dir(dir: str) -> Result<(), ConfigError> {
+    if dir.is_empty() {
+        return .Err(ConfigError { message: "vault.notes_dir must not be empty" })
+    }
+    if dir.starts_with("/") {
+        return .Err(ConfigError { message: "vault.notes_dir must be a relative path" })
+    }
+    for seg in std.text.split(dir, "/") {
+        if seg == ".." {
+            return .Err(ConfigError { message: "vault.notes_dir must not contain '..'" })
+        }
+    }
+    return Result.Ok(())
+}
+
+/// Parse and validate TOML config text. Unknown keys are ignored.
+pub fn parse_config(text: str) -> Result<Config, ConfigError> {
+    let root = try { toml.parse(text)? } catch { toml.Error { line, col, msg, .. } => return .Err(ConfigError { line, col, message: msg.clone() }) }
+    let cfg = Config.defaults()
+
+    if get_field(root, "vault") is .Some(vault) {
+        cfg.vault_root = get_str(vault, "root", "vault.root")? ?? cfg.vault_root.clone()
+        cfg.notes_dir = get_str(vault, "notes_dir", "vault.notes_dir")? ?? cfg.notes_dir.clone()
+    }
+    validate_notes_dir(cfg.notes_dir)?
+
+    if get_field(root, "app") is .Some(app) {
+        cfg.refresh_on_start = get_bool(app, "refresh_on_start", "app.refresh_on_start")? ?? cfg.refresh_on_start
+        cfg.max_age_days = get_int(app, "max_age_days", "app.max_age_days")? ?? cfg.max_age_days
+        let max_items_v = get_int(app, "max_items", "app.max_items")? ?? -1i64
+        if max_items_v >= 0 { cfg.max_items = max_items_v.to_u64() }
+        let retention_v = get_int(app, "retention_days", "app.retention_days")? ?? -1i64
+        if retention_v >= 0 {
+            cfg.retention_days = std.num.clamp(retention_v, 1i64, MAX_RETENTION_DAYS)
+        }
+        let theme_raw = get_str(app, "theme", "app.theme")? ?? "".clone()
+        let theme_clean = std.text.lower(theme_raw.trim())
+        if !theme_clean.is_empty() {
+            if !theme_allowed(theme_clean.clone()) {
+                return .Err(ConfigError { message: "app.theme must be one of: ${THEME_IDS}" })
+            }
+            cfg.theme = theme_clean
+        }
+    }
+
+    if get_field(root, "sources") is .Some(src) {
+        cfg.hackernews = get_bool(src, "hackernews", "sources.hackernews")? ?? cfg.hackernews
+        cfg.devto = get_bool(src, "devto", "sources.devto")? ?? cfg.devto
+        cfg.github = get_bool(src, "github", "sources.github")? ?? cfg.github
+        cfg.dailydev = get_bool(src, "dailydev", "sources.dailydev")? ?? cfg.dailydev
+        cfg.reddit = get_bool(src, "reddit", "sources.reddit")? ?? cfg.reddit
+        cfg.rss = get_bool(src, "rss", "sources.rss")? ?? cfg.rss
+        cfg.x.enabled = get_bool(src, "x", "sources.x")? ?? cfg.x.enabled
+        cfg.reddit_subreddits = get_str_list(src, "reddit_subreddits", "sources.reddit_subreddits")? ?? cfg.reddit_subreddits.clone()
+        cfg.github_queries = get_str_list(src, "github_queries", "sources.github_queries")? ?? cfg.github_queries.clone()
+    }
+
+    if get_field(root, "rss") is .Some(rss_val) {
+        if rss_val is .Array { items } {
+            for item in items {
+                if item is .Table { .. } {
+                    let name = get_str(item, "name", "rss.name")? ?? ""
+                    let url = get_str(item, "url", "rss.url")? ?? ""
+                    let name = name.trim()
+                    let url = url.trim()
+                    if name.is_empty() || url.is_empty() {
+                        return .Err(ConfigError { message: "each [[rss]] entry needs a non-empty name and url" })
+                    }
+                    cfg.rss_feeds.push(RssFeed { name: name.clone(), url: url.clone() })
+                } else {
+                    return .Err(ConfigError { message: "[[rss]] entries must be tables with name and url" })
+                }
+            }
+        } else {
+            return .Err(ConfigError { message: "rss must be an array of tables ([[rss]])" })
+        }
+    }
+
+    cfg.reddit_subreddits = dedup_names(cfg.reddit_subreddits)
+    if get_field(root, "x") is .Some(xval) {
+        cfg.x = parse_x_config(xval, cfg.x)?
+    }
+    if cfg.llm_order.is_empty() {
+        cfg.llm_order = default_llm_order()
+    }
+
+    if get_field(root, "llm") is .Some(llm) {
+        let provider = get_str(llm, "provider", "llm.provider")? ?? ""
+        let pt = provider.trim()
+        if !pt.is_empty() { cfg.llm_provider = pt.clone() }
+        let order_v = get_str_list(llm, "order", "llm.order")? ?? Vec.new<str>()
+        let filtered = Vec.with_capacity<str>(order_v.len())
+        for name in order_v {
+            let t = name.trim()
+            if !t.is_empty() { filtered.push(t.clone()) }
+        }
+        if !filtered.is_empty() { cfg.llm_order = filtered }
+        let timeout_v = get_int(llm, "timeout_seconds", "llm.timeout_seconds")? ?? 0i64
+        if timeout_v > 0 { cfg.llm_timeout_seconds = timeout_v.to_u64() }
+        if get_field(llm, "models") is .Some(models_val) {
+            if models_val is .Table { entries } {
+                for e in entries {
+                    if e.value is .Str(v) {
+                        let t = v.trim()
+                        if !t.is_empty() { cfg.llm_models.insert(e.key.clone(), t.clone()) }
+                    } else {
+                        return .Err(ConfigError { message: "llm.models.${e.key} must be a string" })
+                    }
+                }
+            } else {
+                return .Err(ConfigError { message: "llm.models must be a table" })
+            }
+        }
+    }
+
+    return Result.Ok(cfg)
+}
+
+priv fn dedup_names(xs: Vec<str>) -> Vec<str> {
+    let out = Vec.with_capacity<str>(xs.len())
+    for x in xs {
+        let t = std.text.trim_matches(x.trim(), "/")
+        if t.is_empty() || out.contains(t) { continue }
+        out.push(t.clone())
+    }
+    out
+}
+
+/// Validate and parse the optional `[x]` table. Handles are normalized to lowercase.
+priv fn parse_x_config(v: toml.Value, base: XConfig) -> Result<XConfig, ConfigError> {
+    let out = base.clone()
+    let raw_accounts = get_str_list(v, "accounts", "x.accounts")? ?? Vec.new<str>()
+    let accounts = Vec.with_capacity<str>(raw_accounts.len())
+    for raw in raw_accounts {
+        let t = raw.trim()
+        let without_at = if t.starts_with("@") { t[1..].clone() } else { t.clone() }
+        let lower = std.text.lower(without_at.clone())
+        if lower.len() == 0 || lower.len() > 20u64 {
+            return .Err(ConfigError { message: "x.accounts entries must be 1-20 characters (letters, digits, underscore)" })
+        }
+        let i = 0u64
+        while i < lower.len() {
+            let b = lower.byte(i)
+            let ok = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+            if !ok {
+                return .Err(ConfigError { message: "x.accounts entries must be 1-20 characters (letters, digits, underscore)" })
+            }
+            i += 1u64
+        }
+        if !accounts.contains(lower.clone()) {
+            accounts.push(lower)
+        }
+    }
+    if accounts.len() > X_MAX_ACCOUNTS {
+        return .Err(ConfigError { message: "x.accounts allows at most ${X_MAX_ACCOUNTS} handles" })
+    }
+    out.accounts = accounts
+    let raw_queries = get_str_list(v, "queries", "x.queries")? ?? Vec.new<str>()
+    let queries = Vec.with_capacity<str>(raw_queries.len())
+    for raw in raw_queries {
+        let q = raw.trim()
+        if q.is_empty() {
+            return .Err(ConfigError { message: "x.queries entries must not be empty" })
+        }
+        if std.text.char_count(q) > X_MAX_QUERY_CHARS {
+            return .Err(ConfigError { message: "x.queries entries must be at most ${X_MAX_QUERY_CHARS} characters" })
+        }
+        let i = 0u64
+        while i < q.len() {
+            let b = q.byte(i)
+            if b < 0x20 || b == 0x7Fu8 {
+                return .Err(ConfigError { message: "x.queries entries must not contain control characters" })
+            }
+            i += 1u64
+        }
+        if !queries.contains(q.clone()) {
+            queries.push(q.clone())
+        }
+    }
+    if queries.len() > X_MAX_QUERIES {
+        return .Err(ConfigError { message: "x.queries allows at most ${X_MAX_QUERIES} entries" })
+    }
+    out.queries = queries
+    let raw_lists = get_str_list(v, "list_ids", "x.list_ids")? ?? Vec.new<str>()
+    let lists = Vec.with_capacity<str>(raw_lists.len())
+    for raw in raw_lists {
+        let id = raw.trim()
+        if id.is_empty() {
+            return .Err(ConfigError { message: "x.list_ids entries must be numeric X List IDs" })
+        }
+        let i = 0u64
+        while i < id.len() {
+            let b = id.byte(i)
+            if b < '0' || b > '9' {
+                return .Err(ConfigError { message: "x.list_ids entries must be numeric X List IDs" })
+            }
+            i += 1u64
+        }
+        if !lists.contains(id.clone()) {
+            lists.push(id.clone())
+        }
+    }
+    if lists.len() > X_MAX_LISTS {
+        return .Err(ConfigError { message: "x.list_ids allows at most ${X_MAX_LISTS} IDs" })
+    }
+    out.list_ids = lists
+    if get_int(v, "max_results", "x.max_results")? is .Some(mr) {
+        let clamped = std.num.clamp(mr, 10i64, 100i64)
+        out.max_results = clamped.to_u64()
+    }
+    if get_int(v, "max_posts_per_refresh", "x.max_posts_per_refresh")? is .Some(mp) {
+        let clamped = std.num.clamp(mp, 1i64, 1000i64)
+        out.max_posts_per_refresh = clamped.to_u64()
+    }
+    out.include_replies = get_bool(v, "include_replies", "x.include_replies")? ?? out.include_replies
+    out.include_retweets = get_bool(v, "include_retweets", "x.include_retweets")? ?? out.include_retweets
+    out.allow_ai = get_bool(v, "allow_ai", "x.allow_ai")? ?? out.allow_ai
+    return Result.Ok(out)
+}
+
+
+/// Update `llm.provider` and `llm.models.<provider>` in the config file, preserving comments.
+pub fn persist_llm_settings(path: str, provider: str, models: Map<str, str>) -> Result<(), ConfigError> needs { std.sys.Fs } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return .Err(ConfigError { message: "cannot read config: ${path}" }),
+        std.Malformed { .. } => return .Err(ConfigError { message: "config file is not valid UTF-8" }),
+    }
+    let spec = toml.Spec.V1_1
+    let edited = try { toml.set_string_with(text, "llm.provider", provider, spec)? } catch { _ => return .Err(ConfigError { message: "could not update llm.provider" }) }
+    let out = edited
+    for id in ["claude", "gemini", "opencode", "openai"] {
+        let model = models.lookup(id) ?? ""
+        let next = try { toml.set_string_with(out, "llm.models.${id}", model, spec)? } catch { _ => return .Err(ConfigError { message: "could not update llm.models.${id}" }) }
+        out = next
+    }
+    let wrote = try { std.sys.Fs.write_atomic(path, out)? } catch { e => return .Err(ConfigError { message: "cannot write config: ${e}" }) }
+    let _ = wrote
+    return .Ok(())
+}
+
+
+/// Update `app.theme` in the config file, preserving comments. Empty theme selects the default.
+pub fn persist_theme(path: str, theme: str) -> Result<(), ConfigError> needs { std.sys.Fs } {
+    let raw = std.text.lower(theme.trim())
+    let chosen = if raw.is_empty() { DEFAULT_THEME.clone() } else { raw }
+    if !theme_allowed(chosen.clone()) {
+        return .Err(ConfigError { message: "app.theme must be one of: ${THEME_IDS}" })
+    }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return .Err(ConfigError { message: "cannot read config: ${path}" }),
+        std.Malformed { .. } => return .Err(ConfigError { message: "config file is not valid UTF-8" }),
+    }
+    let spec = toml.Spec.V1_1
+    let out = try { toml.set_string_with(text, "app.theme", chosen, spec)? } catch { _ => return .Err(ConfigError { message: "could not update app.theme" }) }
+    let wrote = try { std.sys.Fs.write_atomic(path, out)? } catch { e => return .Err(ConfigError { message: "cannot write config: ${e}" }) }
+    let _ = wrote
+    return .Ok(())
+}
+
+
+/// Persist the values chosen in the first-run setup wizard, preserving comments.
+pub fn persist_setup_config(path: str, cfg: Config) -> Result<(), ConfigError> needs { std.sys.Fs, std.sys.Env } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return .Err(ConfigError { message: "cannot read config: ${path}" }),
+        std.Malformed { .. } => return .Err(ConfigError { message: "config file is not valid UTF-8" }),
+    }
+    let spec = toml.Spec.V1_1
+    let out = text
+    let vault_root = collapse_home(cfg.vault_root)
+    let next = try { toml.set_string_with(out, "vault.root", vault_root, spec)? } catch { _ => return .Err(ConfigError { message: "could not update vault.root" }) }
+    out = next
+    let next2 = try { toml.set_string_with(out, "vault.notes_dir", cfg.notes_dir.clone(), spec)? } catch { _ => return .Err(ConfigError { message: "could not update vault.notes_dir" }) }
+    out = next2
+    let next3 = try { toml.set_value_with(out, "app.refresh_on_start", if cfg.refresh_on_start { "true" } else { "false" }, spec)? } catch { _ => return .Err(ConfigError { message: "could not update app.refresh_on_start" }) }
+    out = next3
+    let next4 = try { toml.set_value_with(out, "sources.hackernews", if cfg.hackernews { "true" } else { "false" }, spec)? } catch { _ => return .Err(ConfigError { message: "could not update sources.hackernews" }) }
+    out = next4
+    let next5 = try { toml.set_value_with(out, "sources.devto", if cfg.devto { "true" } else { "false" }, spec)? } catch { _ => return .Err(ConfigError { message: "could not update sources.devto" }) }
+    out = next5
+    let next6 = try { toml.set_value_with(out, "sources.github", if cfg.github { "true" } else { "false" }, spec)? } catch { _ => return .Err(ConfigError { message: "could not update sources.github" }) }
+    out = next6
+    let next7 = try { toml.set_value_with(out, "sources.dailydev", if cfg.dailydev { "true" } else { "false" }, spec)? } catch { _ => return .Err(ConfigError { message: "could not update sources.dailydev" }) }
+    out = next7
+    let next8 = try { toml.set_value_with(out, "sources.reddit", if cfg.reddit { "true" } else { "false" }, spec)? } catch { _ => return .Err(ConfigError { message: "could not update sources.reddit" }) }
+    out = next8
+    let next9 = try { toml.set_value_with(out, "sources.rss", if cfg.rss { "true" } else { "false" }, spec)? } catch { _ => return .Err(ConfigError { message: "could not update sources.rss" }) }
+    out = next9
+    let next9x = try { toml.set_value_with(out, "sources.x", if cfg.x.enabled { "true" } else { "false" }, spec)? } catch { _ => return .Err(ConfigError { message: "could not update sources.x" }) }
+    out = next9x
+    let next10 = try { toml.set_string_with(out, "llm.provider", cfg.llm_provider.clone(), spec)? } catch { _ => return .Err(ConfigError { message: "could not update llm.provider" }) }
+    out = next10
+    for id in ["claude", "gemini", "opencode", "openai"] {
+        let model = cfg.llm_models.lookup(id) ?? ""
+        let nextm = try { toml.set_string_with(out, "llm.models.${id}", model, spec)? } catch { _ => return .Err(ConfigError { message: "could not update llm.models.${id}" }) }
+        out = nextm
+    }
+    let wrote = try { std.sys.Fs.write_atomic(path, out)? } catch { e => return .Err(ConfigError { message: "cannot write config: ${e}" }) }
+    let _ = wrote
+    return .Ok(())
+}
+
+priv fn source_flag_allowed(source_id: str) -> bool {
+    if source_id == "hackernews" { return true }
+    if source_id == "devto" { return true }
+    if source_id == "github" { return true }
+    if source_id == "dailydev" { return true }
+    if source_id == "reddit" { return true }
+    if source_id == "rss" { return true }
+    if source_id == "x" { return true }
+    return false
+}
+
+priv fn feed_url_has_userinfo(url: str) -> bool {
+    let .Some(pos) = std.text.find_sub_in(url, 0u64, url.len(), "://") else { return false }
+    let start = pos + 3u64
+    let end = url.len()
+    let auth_end = end
+    let i = start
+    while i < end {
+        let b = url.byte(i)
+        if b == '/' || b == '?' || b == '#' {
+            auth_end = i
+            break
+        }
+        i += 1u64
+    }
+    if auth_end <= start { return false }
+    return url[start..auth_end].contains("@")
+}
+
+priv fn feed_name_is_safe(name: str) -> bool {
+    let i = 0u64
+    while i < name.len() {
+        let b = name.byte(i)
+        if b < 0x20u8 || b == 0x7fu8 { return false }
+        i += 1u64
+    }
+    return true
+}
+
+priv fn feed_url_is_safe(url: str) -> bool {
+    let i = 0u64
+    while i < url.len() {
+        let b = url.byte(i)
+        if b <= 0x20u8 || b == 0x7fu8 { return false }
+        i += 1u64
+    }
+    return true
+}
+
+priv fn toml_escape_string(value: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(value.len() + 8u64)
+    let hex = "0123456789abcdef"
+    let i = 0u64
+    while i < value.len() {
+        let b = value.byte(i)
+        if b == '\\' {
+            out.push_byte('\\')
+            out.push_byte('\\')
+        } else if b == '"' {
+            out.push_byte('\\')
+            out.push_byte('"')
+        } else if b < 0x20u8 || b == 0x7fu8 {
+            out.push_byte('\\')
+            out.push_byte('u')
+            out.push_byte('0')
+            out.push_byte('0')
+            out.push_byte(hex.byte(((b >> 4u8) & 0x0fu8).to_u64()))
+            out.push_byte(hex.byte((b & 0x0fu8).to_u64()))
+        } else {
+            out.push_byte(b)
+        }
+        i += 1u64
+    }
+    return out.to_str() ?? ""
+}
+
+/// Persist one built-in source toggle, preserving comments and formatting.
+pub fn persist_source_flag(path: str, source_id: str, enabled: bool) -> Result<(), ConfigError> needs { std.sys.Fs } {
+    if !source_flag_allowed(source_id) {
+        return .Err(ConfigError { message: "unknown source: ${source_id}" })
+    }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return .Err(ConfigError { message: "cannot read config: ${path}" }),
+        std.Malformed { .. } => return .Err(ConfigError { message: "config file is not valid UTF-8" }),
+    }
+    let spec = toml.Spec.V1_1
+    let raw = if enabled { "true" } else { "false" }
+    let out = try { toml.set_value_with(text, "sources.${source_id}", raw, spec)? } catch { _ => return .Err(ConfigError { message: "could not update sources.${source_id}" }) }
+    let wrote = try { std.sys.Fs.write_atomic(path, out)? } catch { e => return .Err(ConfigError { message: "cannot write config: ${e}" }) }
+    let _ = wrote
+    return .Ok(())
+}
+
+/// Append one RSS/Atom feed to config and enable the RSS source, preserving comments.
+pub fn persist_add_rss_feed(path: str, name: str, url: str) -> Result<(), ConfigError> needs { std.sys.Fs } {
+    let clean_name = name.trim()
+    let clean_url = url.trim()
+    if clean_name.is_empty() {
+        return .Err(ConfigError { message: "RSS feed name must not be empty" })
+    }
+    if std.text.char_count(clean_name) > 64u64 {
+        return .Err(ConfigError { message: "RSS feed name must be at most 64 characters" })
+    }
+    if !feed_name_is_safe(clean_name) {
+        return .Err(ConfigError { message: "RSS feed name must not contain control characters" })
+    }
+    if clean_url.is_empty() {
+        return .Err(ConfigError { message: "RSS feed URL must not be empty" })
+    }
+    if !clean_url.starts_with("http://") && !clean_url.starts_with("https://") {
+        return .Err(ConfigError { message: "RSS feed URL must start with http:// or https://" })
+    }
+    if feed_url_has_userinfo(clean_url) {
+        return .Err(ConfigError { message: "RSS feed URL must not contain credentials" })
+    }
+    if std.text.char_count(clean_url) > 2048u64 {
+        return .Err(ConfigError { message: "RSS feed URL must be at most 2048 characters" })
+    }
+    if !feed_url_is_safe(clean_url) {
+        return .Err(ConfigError { message: "RSS feed URL must not contain whitespace or control characters" })
+    }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return .Err(ConfigError { message: "cannot read config: ${path}" }),
+        std.Malformed { .. } => return .Err(ConfigError { message: "config file is not valid UTF-8" }),
+    }
+    let spec = toml.Spec.V1_1
+    let enabled = try { toml.set_value_with(text, "sources.rss", "true", spec)? } catch { _ => return .Err(ConfigError { message: "could not update sources.rss" }) }
+    let esc_name = toml_escape_string(clean_name)
+    let esc_url = toml_escape_string(clean_url)
+    let base = if enabled.ends_with("\n") { enabled } else { "${enabled}\n" }
+    let out = "${base}\n[[rss]]\nname = \"${esc_name}\"\nurl = \"${esc_url}\"\n"
+    let wrote = try { std.sys.Fs.write_atomic(path, out)? } catch { e => return .Err(ConfigError { message: "cannot write config: ${e}" }) }
+    let _ = wrote
+    return .Ok(())
+}

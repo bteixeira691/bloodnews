@@ -1,0 +1,786 @@
+namespace bloodnews
+
+// Article/news lead-image extraction and terminal rendering.
+//
+// Decoding uses the std `image` package; rendering converts a downscaled raster
+// into packed "▀" half-block cells (top pixel as foreground, bottom as background),
+// which the TUI draws as per-cell RGB styles so images work in any truecolor
+// terminal without graphics-protocol passthrough.
+
+pub const IMAGE_MAX_COLS: u64 = 96u64
+pub const IMAGE_MAX_ROWS: u64 = 22u64
+pub const IMAGE_MAX_BYTES: u64 = 10_000_000u64
+pub const IMAGE_MAX_DECODE_PIXELS: u64 = 16_000_000u64
+pub const IMAGE_MATTE_RGB: u32 = 0x101418u32
+
+/// One rendered image ready to draw: `colors` stores `top,bottom` RGB pairs per cell.
+pub struct ImageBlock {
+    pub url: str = "",
+    pub cols: u64 = 0,
+    pub rows: u64 = 0,
+    pub colors: Vec<u32> = Vec.new<u32>(),
+}
+
+// ---------------------------------------------------------------------------
+// Text / tag scanning helpers
+// ---------------------------------------------------------------------------
+
+fn img_is_ws(b: u8) -> bool {
+    return b == ' ' || b == '\t' || b == '\n' || b == '\r'
+}
+
+fn img_lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    return out.to_str() ?? ""
+}
+
+fn img_find_ci(hay: str, from: u64, limit: u64, needle: str) -> u64 {
+    if needle.is_empty() { return from }
+    if from >= limit || needle.len() > limit - from { return limit }
+    let i = from
+    while i + needle.len() <= limit {
+        let j = 0u64
+        let hit = true
+        while j < needle.len() {
+            let a = hay.byte(i + j)
+            let b = needle.byte(j)
+            let al = if a >= 'A' && a <= 'Z' { a + 32 } else { a }
+            let bl = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+            if al != bl {
+                hit = false
+                break
+            }
+            j += 1
+        }
+        if hit { return i }
+        i += 1
+    }
+    return limit
+}
+
+fn img_contains_ci(hay: str, needle: str) -> bool {
+    return img_find_ci(hay, 0u64, hay.len(), needle) < hay.len()
+}
+
+fn img_tag_end_after(s: str, from: u64) -> u64 {
+    let i = from
+    let quote = 0u8
+    if i < s.len() && s.byte(i) == '>' { return i + 1 }
+    while i < s.len() {
+        let b = s.byte(i)
+        if quote != 0 {
+            if b == quote { quote = 0 }
+        } else if b == '"' || b == '\'' {
+            quote = b
+        } else if b == '>' {
+            return i + 1
+        }
+        i += 1
+    }
+    return s.len()
+}
+
+/// Value of attribute `want` (lowercase) from a raw `<tag ...>` string; empty when absent.
+fn img_attr_value(tag: str, want: str) -> str {
+    let n = tag.len()
+    let w = want.len()
+    let i = 0u64
+    while i + w <= n {
+        let boundary = i == 0 || img_is_ws(tag.byte(i - 1)) || tag.byte(i - 1) == '<'
+        if boundary {
+            let j = 0u64
+            let hit = true
+            while j < w {
+                let a = tag.byte(i + j)
+                let al = if a >= 'A' && a <= 'Z' { a + 32 } else { a }
+                if al != want.byte(j) {
+                    hit = false
+                    break
+                }
+                j += 1
+            }
+            if hit {
+                let k = i + w
+                while k < n && img_is_ws(tag.byte(k)) { k += 1 }
+                if k < n && tag.byte(k) == '=' {
+                    k += 1
+                    while k < n && img_is_ws(tag.byte(k)) { k += 1 }
+                    if k >= n { return "" }
+                    let quote = tag.byte(k)
+                    if quote == '"' || quote == '\'' {
+                        k += 1
+                        let start = k
+                        while k < n && tag.byte(k) != quote { k += 1 }
+                        return tag[start..k].clone()
+                    }
+                    let start = k
+                    while k < n && !img_is_ws(tag.byte(k)) && tag.byte(k) != '>' { k += 1 }
+                    return tag[start..k].clone()
+                }
+            }
+        }
+        i += 1
+    }
+    return ""
+}
+
+fn img_first_srcset_url(srcset: str) -> str {
+    let t = srcset.trim()
+    if t.is_empty() { return "" }
+    let end = 0u64
+    while end < t.len() && !img_is_ws(t.byte(end)) && t.byte(end) != ',' { end += 1 }
+    return t[0..end].clone()
+}
+
+// ---------------------------------------------------------------------------
+// URL resolution + candidate filtering
+// ---------------------------------------------------------------------------
+
+fn img_origin(url: str) -> str {
+    let scheme_end = img_find_ci(url, 0u64, url.len(), "://")
+    if scheme_end >= url.len() { return "" }
+    let host_start = scheme_end + 3u64
+    let i = host_start
+    while i < url.len() {
+        let b = url.byte(i)
+        if b == '/' || b == '?' || b == '#' { break }
+        i += 1
+    }
+    return url[0..i].clone()
+}
+
+fn img_dir_of(url: str) -> str {
+    let origin = img_origin(url)
+    if origin.is_empty() { return "" }
+    let path_start = origin.len()
+    let q = img_find_ci(url, path_start, url.len(), "?")
+    let h = img_find_ci(url, path_start, url.len(), "#")
+    let mut_end = url.len()
+    if q < mut_end { mut_end = q }
+    if h < mut_end { mut_end = h }
+    let i = mut_end
+    let mut_last = 0u64
+    while i > path_start {
+        if url.byte(i - 1) == '/' {
+            mut_last = i
+            break
+        }
+        i -= 1
+    }
+    if mut_last == 0 { return origin }
+    return url[0..mut_last].clone()
+}
+
+/// Collapse `.` / `..` segments in the path part of an absolute URL.
+fn img_normalize_url(url: str) -> str {
+    let origin = img_origin(url)
+    if origin.is_empty() { return url.clone() }
+    let rest_start = origin.len()
+    let rest = url[rest_start..].clone()
+    let path_end = img_find_ci(rest, 0u64, rest.len(), "?")
+    let hash_start = img_find_ci(rest, 0u64, rest.len(), "#")
+    let cut = if path_end < rest.len() && hash_start < rest.len() {
+        if path_end < hash_start { path_end } else { hash_start }
+    } else if path_end < rest.len() {
+        path_end
+    } else if hash_start < rest.len() {
+        hash_start
+    } else {
+        rest.len()
+    }
+    let tail = rest[cut..].clone()
+    let path = rest[0..cut].clone()
+    let segs = std.text.split(path.clone(), "/")
+    let kept = Vec.with_capacity<str>(segs.len())
+    for seg in segs {
+        let s = seg.trim()
+        if s.is_empty() || s == "." {
+            continue
+        } else if s == ".." {
+            if kept.len() > 0 { let _ = kept.pop() ?? "" }
+        } else {
+            kept.push(s.clone())
+        }
+    }
+    let out = std.bytes.Bytes.with_capacity(url.len())
+    out.push_str(origin.clone())
+    for s in kept {
+        out.push_str("/".clone())
+        out.push_str(s.clone())
+    }
+    if path.ends_with("/") && kept.len() > 0 { out.push_str("/".clone()) }
+    out.push_str(tail.clone())
+    return out.to_str() ?? url.clone()
+}
+
+/// Resolve a possibly relative URL against `base`; returns "" for non-web values.
+pub fn img_resolve(base: str, raw: str) -> str {
+    let t = html.decode_entities(raw.clone()).trim()
+    if t.is_empty() { return "" }
+    let v = t.clone()
+    if v.starts_with("<") && v.ends_with(">") && v.len() > 2 {
+        v = v[1..v.len() - 1].clone()
+    }
+    if v.is_empty() || v.starts_with("#") || v.starts_with("data:") || v.starts_with("javascript:") || v.starts_with("mailto:") {
+        return ""
+    }
+    let lower = img_lower(v.clone())
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        return img_normalize_url(v.trim().clone())
+    }
+    if lower.starts_with("//") {
+        return img_normalize_url("https:${v.clone()}")
+    }
+    let origin = img_origin(base)
+    if origin.is_empty() { return "" }
+    if v.starts_with("/") {
+        return img_normalize_url("${origin}${v.clone()}")
+    }
+    let dir = img_dir_of(base)
+    if dir.is_empty() { return "" }
+    return img_normalize_url("${dir}${v.clone()}")
+}
+
+fn img_has_token(lower: str, tokens: [str]) -> bool {
+    for t in tokens {
+        if lower.contains(t.clone()) { return true }
+    }
+    return false
+}
+
+/// Filter out decorative/tracking/svg assets; returns true for plausible content images.
+pub fn img_acceptable(url: str) -> bool {
+    let t = url.trim()
+    if t.len() < 12 || t.len() > 2048 { return false }
+    let lower = img_lower(t.clone())
+    if !lower.starts_with("https://") && !lower.starts_with("http://") { return false }
+    if lower.ends_with(".svg") || lower.contains(".svg?") || lower.contains(".svg#") { return false }
+    let bad = img_has_token(lower, [
+        "shields.io", "badgen.net", "badge.fury.io", "codecov.io", "coveralls.io", "travis-ci",
+        "circleci", "appveyor", "actions/workflows", "workflow/badge", "star-history",
+        "producthunt.com/posts", "visitor-badge", "hits.seeyoufarm", "img.shields",
+        "pixel.gif", "pixel.png", "1x1.gif", "1x1.png", "spacer", "tracker", "tracking",
+        "favicon", "sprite", "gravatar.com", "doubleclick", "googletagmanager", "analytics",
+        "logo.png", "logo.svg", "logo.jpg", "logo.jpeg", "logo.webp",
+    ])
+    if bad { return false }
+    return true
+}
+
+fn img_is_direct_image(url: str) -> bool {
+    let lower = img_lower(url.clone())
+    let path_end_q = img_find_ci(lower, 0u64, lower.len(), "?")
+    let path_end_h = img_find_ci(lower, 0u64, lower.len(), "#")
+    let end = lower.len()
+    if path_end_q < end { end = path_end_q }
+    if path_end_h < end { end = path_end_h }
+    let p = lower[0..end].clone()
+    return p.ends_with(".png") || p.ends_with(".jpg") || p.ends_with(".jpeg") || p.ends_with(".webp") || p.ends_with(".gif") || p.ends_with(".bmp") || p.ends_with(".qoi") || p.ends_with(".avif")
+}
+
+// ---------------------------------------------------------------------------
+// Native desktop image decode (RGBA bytes for pkg/ui)
+// ---------------------------------------------------------------------------
+
+pub const NATIVE_IMAGE_MAX_W: u32 = 1400u32
+pub const NATIVE_IMAGE_MAX_H: u32 = 900u32
+
+/// Decoded RGBA8 pixels ready for a native UI texture.
+pub struct NativeImage {
+    pub w: u32 = 0u32
+    pub h: u32 = 0u32
+    pub pixels: Vec<u8> = Vec.new<u8>(),
+}
+
+/// Decode an image and fit it within `max_w` x `max_h` using Lanczos; returns opaque RGBA8.
+pub fn decode_native_image(bytes: [u8], max_w: u32, max_h: u32) -> Result<NativeImage, ArticleError> {
+    let caps = image.Caps { max_pixels: IMAGE_MAX_DECODE_PIXELS }
+    let src = try { image.decode(bytes, caps)? } catch {
+        image.Error.PixelLimit { w, h } => return .Err(ArticleError { message: "Image too large (${w}×${h})" }),
+        _ => return .Err(ArticleError { message: "Unsupported or corrupt image" }),
+    }
+    let w = src.w.to_u64()
+    let h = src.h.to_u64()
+    if w == 0 || h == 0 { return .Err(ArticleError { message: "Empty image" }) }
+    let flat = try { image.flatten_rgba(src, IMAGE_MATTE_RGB)? } catch { _ => return .Err(ArticleError { message: "Could not process image alpha" }) }
+    let mw = if max_w == 0u32 { NATIVE_IMAGE_MAX_W } else { max_w }.to_u64()
+    let mh = if max_h == 0u32 { NATIVE_IMAGE_MAX_H } else { max_h }.to_u64()
+    let tw = w
+    let th = h
+    if tw > mw {
+        tw = mw
+        th = mw * h / w
+    }
+    if th > mh {
+        th = mh
+        tw = mh * w / h
+    }
+    if tw == 0 { tw = 1u64 }
+    if th == 0 { th = 1u64 }
+    if tw == w && th == h {
+        return .Ok(NativeImage { w: w.to_u32(), h: h.to_u32(), pixels: flat.pixels.clone() })
+    }
+    let resized = try { image.resample(flat, tw.to_u32(), th.to_u32(), .Lanczos)? } catch { _ => return .Err(ArticleError { message: "Could not resize image" }) }
+    return .Ok(NativeImage { w: tw.to_u32(), h: th.to_u32(), pixels: resized.pixels.clone() })
+}
+
+/// Download one image URL and return downscaled opaque RGBA for native rendering.
+pub fn fetch_native_image(url: str, max_w: u32, max_h: u32) -> Result<NativeImage, ArticleError> needs { http.Client } {
+    let t = url.trim()
+    let lower = img_lower(t.clone())
+    if !lower.starts_with("https://") && !lower.starts_with("http://") {
+        return .Err(ArticleError { message: "Image URL must be http(s)" })
+    }
+    let resp = match http_get_limited(t.clone(), "", "image/*", ARTICLE_TIMEOUT_MS, IMAGE_MAX_BYTES) {
+        .Ok(r) => r,
+        .Err(e) => return .Err(ArticleError { message: e.message }),
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(ArticleError { message: "Image HTTP ${resp.status}" })
+    }
+    if resp.header("content-type") is .Some(ct) {
+        let lct = img_lower(ct.trim().clone())
+        if !lct.is_empty() && !lct.starts_with("image/") && !lct.starts_with("application/octet-stream") && !lct.starts_with("binary/") {
+            return .Err(ArticleError { message: "URL did not return an image" })
+        }
+    }
+    return decode_native_image(resp.bytes(), max_w, max_h)
+}
+
+// ---------------------------------------------------------------------------
+// HTML extraction
+// ---------------------------------------------------------------------------
+
+fn img_decorative_tag(tag: str) -> bool {
+    let lower = img_lower(tag.clone())
+    return img_has_token(lower, ["logo", "icon", "avatar", "sprite", "emoji", "badge", "gravatar", "spacer", "advert", "ads-", "promo", "headshot", "series-"])
+}
+
+fn img_tag_bounds(src: str, name: str) -> (u64, u64) {
+    let n = src.len()
+    let open_needle = "<${name}"
+    let close_needle = "</${name}"
+    let p = img_find_ci(src, 0u64, n, open_needle.clone())
+    if p >= n { return (0u64, 0u64) }
+    let after = p + open_needle.len()
+    if after < n && !(img_is_ws(src.byte(after)) || src.byte(after) == '>' || src.byte(after) == '/') {
+        return (0u64, 0u64)
+    }
+    let body_start = img_tag_end_after(src, after)
+    let depth = 1u64
+    let i = body_start
+    while i < n && depth > 0u64 {
+        let next_open = img_find_ci(src, i, n, open_needle.clone())
+        let next_close = img_find_ci(src, i, n, close_needle.clone())
+        if next_close >= n { break }
+        if next_open < next_close {
+            let oa = next_open + open_needle.len()
+            let valid = oa < n && (img_is_ws(src.byte(oa)) || src.byte(oa) == '>' || src.byte(oa) == '/')
+            if valid {
+                depth += 1u64
+                i = img_tag_end_after(src, oa)
+            } else {
+                i = next_open + 1u64
+            }
+        } else {
+            let ca = next_close + close_needle.len()
+            let valid = ca < n && (img_is_ws(src.byte(ca)) || src.byte(ca) == '>' || src.byte(ca) == '/')
+            if valid {
+                depth -= 1u64
+                if depth == 0u64 { return (body_start, next_close) }
+                i = img_tag_end_after(src, ca)
+            } else {
+                i = next_close + 1u64
+            }
+        }
+    }
+    return (body_start, n)
+}
+
+fn img_plausible_tag(tag: str, base_url: str) -> str {
+    if img_decorative_tag(tag.clone()) { return "" }
+    let raw = img_attr_value(tag.clone(), "src")
+    if raw.trim().is_empty() { raw = img_attr_value(tag.clone(), "data-src") }
+    if raw.trim().is_empty() { raw = img_attr_value(tag.clone(), "data-original") }
+    if raw.trim().is_empty() { raw = img_first_srcset_url(img_attr_value(tag.clone(), "srcset")) }
+    if raw.trim().is_empty() { return "" }
+    let lower_raw = img_lower(raw.clone())
+    if lower_raw.starts_with("data:") || lower_raw.ends_with(".svg") { return "" }
+    let u = img_resolve(base_url, raw)
+    if img_acceptable(u.clone()) { return u }
+    return ""
+}
+
+fn img_first_in_range(src: str, start: u64, end: u64, base_url: str) -> str {
+    let j = start
+    while j + 4u64 <= end {
+        let p = img_find_ci(src, j, end, "<img")
+        if p >= end { break }
+        let after = p + 4u64
+        if after < end && !(img_is_ws(src.byte(after)) || src.byte(after) == '>' || src.byte(after) == '/') {
+            j = after
+            continue
+        }
+        let te = img_tag_end_after(src, after)
+        if te > end { break }
+        let tag = src[p..te].clone()
+        j = te
+        let u = img_plausible_tag(tag, base_url)
+        if !u.is_empty() { return u }
+    }
+    return ""
+}
+
+/// Prefer a plausible article image inside <main>/<article>, then og:image/twitter:image,
+/// then the first plausible <img> anywhere.
+pub fn extract_html_image(src: str, base_url: str) -> str {
+    let n = src.len()
+    // 1. Content image inside main/article.
+    let (ms, me) = img_tag_bounds(src, "main".clone())
+    if me > ms {
+        let found = img_first_in_range(src, ms, me, base_url)
+        if !found.is_empty() { return found }
+    }
+    let (as_, ae) = img_tag_bounds(src, "article".clone())
+    if ae > as_ {
+        let found = img_first_in_range(src, as_, ae, base_url)
+        if !found.is_empty() { return found }
+    }
+    // 2. Social metadata.
+    let i = 0u64
+    while i < n {
+        let p = img_find_ci(src, i, n, "<meta")
+        if p >= n { break }
+        let after = p + 5u64
+        if after < n && !(img_is_ws(src.byte(after)) || src.byte(after) == '>' || src.byte(after) == '/') {
+            i = after
+            continue
+        }
+        let te = img_tag_end_after(src, after)
+        let tag = src[p..te].clone()
+        let key = img_lower(img_attr_value(tag.clone(), "property"))
+        let key2 = img_lower(img_attr_value(tag.clone(), "name"))
+        let var_ok = key == "og:image" || key == "og:image:url" || key == "og:image:secure_url" || key2 == "twitter:image" || key2 == "twitter:image:src"
+        if var_ok {
+            let content = img_attr_value(tag, "content")
+            if !content.trim().is_empty() {
+                let u = img_resolve(base_url, content)
+                if img_acceptable(u.clone()) { return u }
+            }
+        }
+        i = te
+    }
+    // 3. Any plausible image on the page.
+    return img_first_in_range(src, 0u64, n, base_url)
+}
+
+// ---------------------------------------------------------------------------
+// Markdown extraction (GitHub README, Dev.to)
+// ---------------------------------------------------------------------------
+
+fn img_markdown_direct(md: str, base_url: str, github_repo: str) -> str {
+    let n = md.len()
+    let i = 0u64
+    while i + 3 < n {
+        let p = img_find_ci(md, i, n, "![")
+        if p >= n { break }
+        let close_alt = img_find_ci(md, p + 2u64, n, "]")
+        if close_alt >= n { break }
+        let after = close_alt + 1u64
+        if after < n && md.byte(after) == '(' {
+            let url_start = after + 1u64
+            let url_end = img_find_ci(md, url_start, n, ")")
+            if url_end >= n { break }
+            let inner = md[url_start..url_end].clone()
+            let raw = inner.trim().clone()
+            // Drop optional markdown title after whitespace.
+            let sp = img_find_ci(raw, 0u64, raw.len(), " ")
+            if sp < raw.len() { raw = raw[0..sp].clone() }
+            let tab = img_find_ci(raw, 0u64, raw.len(), "\t")
+            if tab < raw.len() { raw = raw[0..tab].clone() }
+            if !raw.is_empty() && !raw.starts_with("data:") {
+                let u = img_github_or_resolve(base_url, raw.clone(), github_repo)
+                if img_acceptable(u.clone()) { return u }
+            }
+            i = url_end + 1u64
+            continue
+        }
+        i = close_alt + 1u64
+    }
+    return ""
+}
+
+fn img_github_raw(url: str) -> str {
+    let lower = img_lower(url.clone())
+    let prefix = "https://github.com/"
+    let at = 0u64
+    if lower.starts_with(prefix) {
+        at = prefix.len()
+    } else if lower.starts_with("http://github.com/") {
+        prefix = "http://github.com/"
+        at = prefix.len()
+    } else {
+        return url.clone()
+    }
+    // Strip query/fragment first.
+    let q_end = url.len()
+    let end = q_end
+    for k in at..url.len() {
+        if url.byte(k) == '?' || url.byte(k) == '#' {
+            end = k
+            break
+        }
+    }
+    let clean = url[0..end].clone()
+    let blob = img_find_ci(clean, at, clean.len(), "/blob/")
+    let split = blob
+    let skip = if blob < clean.len() { 6u64 } else { 5u64 }
+    if split >= clean.len() {
+        split = img_find_ci(clean, at, clean.len(), "/raw/")
+    }
+    if split >= clean.len() { return url.clone() }
+    if split <= at { return url.clone() }
+    let owner_repo = clean[at..split].clone()
+    let rest_start = split + skip
+    if rest_start >= clean.len() { return url.clone() }
+    let rest = clean[rest_start..].clone()
+    return "https://raw.githubusercontent.com/${owner_repo}/${rest}"
+}
+
+fn img_github_or_resolve(base_url: str, raw: str, github_repo: str) -> str {
+    let t = html.decode_entities(raw.clone()).trim()
+    if t.is_empty() { return "" }
+    let lower = img_lower(t.clone())
+    if lower.starts_with("https://") || lower.starts_with("http://") {
+        let u = img_resolve(base_url, t.clone())
+        return img_github_raw(u)
+    }
+    if lower.starts_with("//") {
+        return img_github_raw(img_resolve(base_url, t.clone()))
+    }
+    if t.starts_with("/") {
+        if !github_repo.is_empty() {
+            return img_resolve("https://github.com/", t.clone())
+        }
+        return img_resolve(base_url, t.clone())
+    }
+    return img_resolve(base_url, t.clone())
+}
+
+/// Extract the first content image from GitHub-flavored markdown.
+pub fn extract_markdown_image(md: str, github_repo: str) -> str {
+    let base = if github_repo.contains("/") {
+        "https://raw.githubusercontent.com/${github_repo}/HEAD/"
+    } else {
+        "https://github.com/"
+    }
+    // Direct HTML <img> in markdown (html scan handles relative/tracking filters).
+    let html_img = extract_html_image(md, base.clone())
+    if !html_img.is_empty() { return html_img }
+    // Markdown brackets: ![alt](url)
+    let direct = img_markdown_direct(md, base.clone(), github_repo.clone())
+    if !direct.is_empty() { return direct }
+    // Reference-style images: ![alt][id] with [id]: url
+    let defs = Map.new<str, str>()
+    for line in md.lines() {
+        let t = line.trim()
+        if !t.starts_with("[") { continue }
+        let close = img_find_ci(t, 1u64, t.len(), "]")
+        if close >= t.len() || close + 1u64 >= t.len() || t.byte(close + 1u64) != ':' { continue }
+        let key = img_lower(t[1..close].clone())
+        let rest = t[close + 2u64..].trim().clone()
+        let u = rest.clone()
+        let sp = img_find_ci(u, 0u64, u.len(), " ")
+        if sp < u.len() { u = u[0..sp].clone() }
+        if !key.is_empty() && !u.is_empty() { defs.insert(key, u) }
+    }
+    let n = md.len()
+    let i = 0u64
+    while i + 4 < n {
+        let p = img_find_ci(md, i, n, "![")
+        if p >= n { break }
+        let close_alt = img_find_ci(md, p + 2u64, n, "]")
+        if close_alt >= n { break }
+        if close_alt + 1u64 < n && md.byte(close_alt + 1u64) == '[' {
+            let close_ref = img_find_ci(md, close_alt + 2u64, n, "]")
+            if close_ref >= n { break }
+            let key = img_lower(md[close_alt + 2u64..close_ref].clone())
+            if defs.lookup(key) is .Some(raw) {
+                let u = img_github_or_resolve(base.clone(), raw, github_repo.clone())
+                if img_acceptable(u.clone()) { return u }
+            }
+            i = close_ref + 1u64
+            continue
+        }
+        i = close_alt + 1u64
+    }
+    return ""
+}
+
+// ---------------------------------------------------------------------------
+// Decode + cell rendering
+// ---------------------------------------------------------------------------
+
+fn img_pixel_rgb(pixels: [u8], width: u64, x: u64, y: u64) -> u32 {
+    let at = (y * width + x) * 4u64
+    return (pixels[at].to_u32() << 16) | (pixels[at + 1u64].to_u32() << 8) | pixels[at + 2u64].to_u32()
+}
+
+/// Decode PNG/JPEG/GIF/WebP/BMP/QOI/PPM bytes and downscale to half-block cell colors.
+pub fn decode_image_block(bytes: [u8], url: str, max_cols: u64, max_rows: u64) -> Result<ImageBlock, ArticleError> {
+    let caps = image.Caps { max_pixels: IMAGE_MAX_DECODE_PIXELS }
+    let src = try { image.decode(bytes, caps)? } catch {
+        image.Error.PixelLimit { w, h } => return .Err(ArticleError { message: "Image too large (${w}×${h})" }),
+        _ => return .Err(ArticleError { message: "Unsupported or corrupt image" }),
+    }
+    let w = src.w.to_u64()
+    let h = src.h.to_u64()
+    if w == 0 || h == 0 { return .Err(ArticleError { message: "Empty image" }) }
+    let flat = try { image.flatten_rgba(src, IMAGE_MATTE_RGB)? } catch { _ => return .Err(ArticleError { message: "Could not process image alpha" }) }
+    let max_w = if max_cols == 0 { IMAGE_MAX_COLS } else { max_cols }
+    let max_h = if max_rows == 0 { IMAGE_MAX_ROWS } else { max_rows }
+    let max_ph = max_h * 2u64
+    let tw = max_w
+    let th = max_w * h / w
+    if th == 0 { th = 1u64 }
+    if th > max_ph {
+        th = max_ph
+        tw = max_ph * w / h
+        if tw == 0 { tw = 1u64 }
+    }
+    if tw > w { tw = w; th = h }
+    if tw == 0 { tw = 1u64 }
+    if th == 0 { th = 1u64 }
+    let resized = try { image.resample(flat, tw.to_u32(), th.to_u32(), .Lanczos)? } catch { _ => return .Err(ArticleError { message: "Could not resize image" }) }
+    let rows = (th + 1u64) / 2u64
+    let colors = Vec.with_capacity<u32>(tw * rows * 2u64)
+    let y = 0u64
+    while y < rows {
+        let y_top = y * 2u64
+        let y_bot = if y_top + 1u64 < th { y_top + 1u64 } else { y_top }
+        let x = 0u64
+        while x < tw {
+            colors.push(img_pixel_rgb(resized.pixels, tw, x, y_top))
+            colors.push(img_pixel_rgb(resized.pixels, tw, x, y_bot))
+            x += 1
+        }
+        y += 1
+    }
+    return .Ok(ImageBlock { url: url.clone(), cols: tw, rows, colors })
+}
+
+// ---------------------------------------------------------------------------
+// Network fetch + article image discovery
+// ---------------------------------------------------------------------------
+
+/// Download one image (bounded bytes) and decode/render it into a cell block.
+pub fn fetch_image_block(url: str, max_cols: u64, max_rows: u64) -> Result<ImageBlock, ArticleError> needs { http.Client } {
+    let t = url.trim()
+    let lower = img_lower(t.clone())
+    if !lower.starts_with("https://") && !lower.starts_with("http://") {
+        return .Err(ArticleError { message: "Image URL must be http(s)" })
+    }
+    let resp = match http_get_limited(t.clone(), "", "image/*", ARTICLE_TIMEOUT_MS, IMAGE_MAX_BYTES) {
+        .Ok(r) => r,
+        .Err(e) => return .Err(ArticleError { message: e.message }),
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(ArticleError { message: "Image HTTP ${resp.status}" })
+    }
+    if resp.header("content-type") is .Some(ct) {
+        let lct = img_lower(ct.trim().clone())
+        if !lct.is_empty() && !lct.starts_with("image/") && !lct.starts_with("application/octet-stream") && !lct.starts_with("binary/") {
+            return .Err(ArticleError { message: "URL did not return an image" })
+        }
+    }
+    return decode_image_block(resp.bytes(), t.clone(), max_cols, max_rows)
+}
+
+@derive(std.Json)
+struct DevImageBody {
+    cover_image: Option<str>,
+    social_image: Option<str>,
+    body_markdown: Option<str>,
+}
+
+/// Find a lead image URL for an item without downloading the image itself.
+/// Empty means the item has no usable lead image. Network failures are silent here;
+/// missing images are not errors for a text article.
+pub fn load_article_image(item: Item, github_token: str) -> Result<str, ArticleError> needs { http.Client } {
+    if item.url.trim().is_empty() { return .Ok("") }
+    if source_is_x(item.source.clone()) { return .Ok("") }
+    if item.source == "github" && item.external_id.contains("/") {
+        let seg = match repo_segments(item.external_id.clone()) {
+            .Ok(v) => v,
+            .Err(_) => return .Ok(""),
+        }
+        let url = "https://api.github.com/repos/${seg.0}/${seg.1}/readme"
+        match http_get(url, github_token, "application/vnd.github.raw+json", ARTICLE_TIMEOUT_MS) {
+            .Ok(resp) => if resp.status >= 200 && resp.status < 300 {
+                match response_text(resp) {
+                    .Ok(t) => {
+                        let u = extract_markdown_image(t, item.external_id.trim().clone())
+                        return .Ok(u)
+                    },
+                    .Err(_) => (),
+                }
+            },
+            .Err(_) => (),
+        }
+        return .Ok("")
+    }
+    if item.source == "devto" && !item.external_id.is_empty() {
+        let url = "https://dev.to/api/articles/${item.external_id}"
+        match http_get(url, "", "", ARTICLE_TIMEOUT_MS) {
+            .Ok(resp) => if resp.status >= 200 && resp.status < 300 {
+                match response_json<DevImageBody>(resp) {
+                    .Ok(body) => {
+                        if body.body_markdown is .Some(md) && !md.trim().is_empty() {
+                            let u = extract_markdown_image(md.clone(), "")
+                            if !u.is_empty() { return .Ok(u) }
+                        }
+                        if body.cover_image is .Some(raw) {
+                            let u = img_resolve(item.url, raw)
+                            if img_acceptable(u.clone()) { return .Ok(u) }
+                        }
+                        if body.social_image is .Some(raw) {
+                            let u = img_resolve(item.url, raw)
+                            if img_acceptable(u.clone()) { return .Ok(u) }
+                        }
+                    },
+                    .Err(_) => (),
+                }
+            },
+            .Err(_) => (),
+        }
+        return .Ok("")
+    }
+    if img_is_direct_image(item.url) {
+        let u = img_resolve(item.url, item.url.clone())
+        if img_acceptable(u.clone()) { return .Ok(u) }
+    }
+    let resp = match http_get(item.url, "", "text/html,application/xhtml+xml", ARTICLE_TIMEOUT_MS) {
+        .Ok(r) => r,
+        .Err(_) => return .Ok(""),
+    }
+    if resp.status < 200 || resp.status >= 300 { return .Ok("") }
+    if resp.header("content-type") is .Some(ct) {
+        let lct = img_lower(ct.trim().clone())
+        if lct.starts_with("image/") { return .Ok(item.url.clone()) }
+        if !lct.is_empty() && !lct.contains("html") && !lct.contains("xml") && !lct.contains("text/") { return .Ok("") }
+    }
+    let final_url = if resp.url.trim().is_empty() { item.url.clone() } else { resp.url.trim().clone() }
+    let body = match response_text(resp) {
+        .Ok(t) => t,
+        .Err(_) => return .Ok(""),
+    }
+    return .Ok(extract_html_image(body, final_url))
+}

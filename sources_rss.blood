@@ -1,0 +1,339 @@
+namespace bloodnews
+
+pub const SUMMARY_CHARS: u64 = 400
+pub const FEED_MAX_ENTRIES: u64 = 500u64
+
+struct FeedEntry {
+    guid: str = ""
+    title: str = ""
+    link: str = ""
+    summary_html: str = ""
+    content_html: str = ""
+    date: str = ""
+    author: str = ""
+}
+
+// ---------------------------------------------------------------------------
+// Date parsing
+// ---------------------------------------------------------------------------
+
+priv fn try_rfc3339_secs(s: str) -> Option<i64> {
+    let ts = try { std.time.parse_rfc3339(s)? } catch { _ => return .None }
+    let secs = ts.ns / 1_000_000_000i64
+    if secs > 0 { return .Some(secs) }
+    return .None
+}
+
+priv fn parse_u64_opt(s: str) -> Option<u64> {
+    let v = try { std.text.parse_u64(s.trim())? } catch { _ => return .None }
+    return .Some(v)
+}
+
+priv fn parse_i64_opt(s: str) -> Option<i64> {
+    let v = try { std.text.parse_i64(s.trim())? } catch { _ => return .None }
+    return .Some(v)
+}
+
+priv fn month_from_name(name: str) -> u8 {
+    let m = std.text.lower(name)
+    if m == "jan" { return 1 }
+    if m == "feb" { return 2 }
+    if m == "mar" { return 3 }
+    if m == "apr" { return 4 }
+    if m == "may" { return 5 }
+    if m == "jun" { return 6 }
+    if m == "jul" { return 7 }
+    if m == "aug" { return 8 }
+    if m == "sep" { return 9 }
+    if m == "oct" { return 10 }
+    if m == "nov" { return 11 }
+    if m == "dec" { return 12 }
+    return 0
+}
+
+/// Offset seconds for a named RFC 822 zone; 0 for unknown (caller rejects unknown).
+priv fn zone_offset(zone: str) -> Option<i64> {
+    let z = std.text.upper(zone)
+    if z == "GMT" || z == "UTC" || z == "UT" || z == "Z" { return .Some(0i64) }
+    if z == "EST" { return .Some(-5i64 * 3600i64) }
+    if z == "EDT" { return .Some(-4i64 * 3600i64) }
+    if z == "CST" { return .Some(-6i64 * 3600i64) }
+    if z == "CDT" { return .Some(-5i64 * 3600i64) }
+    if z == "MST" { return .Some(-7i64 * 3600i64) }
+    if z == "MDT" { return .Some(-6i64 * 3600i64) }
+    if z == "PST" { return .Some(-8i64 * 3600i64) }
+    if z == "PDT" { return .Some(-7i64 * 3600i64) }
+    if z.is_empty() { return .None }
+    let first = z.byte(0)
+    if first != '+' && first != '-' { return .None }
+    let sign = if first == '-' { -1i64 } else { 1i64 }
+    let rest = z[1..].clone()
+    let hh = ""
+    let mm = ""
+    if rest.len() == 4 {
+        hh = rest[0..2].clone()
+        mm = rest[2..4].clone()
+    } else if rest.len() == 5 && rest.byte(2) == ':' {
+        hh = rest[0..2].clone()
+        mm = rest[3..5].clone()
+    } else {
+        return .None
+    }
+    let .Some(h) = parse_u64_opt(hh) else { return .None }
+    let .Some(m) = parse_u64_opt(mm) else { return .None }
+    if h > 23 || m > 59 { return .None }
+    return .Some(sign * (h.to_i64() * 3600i64 + m.to_i64() * 60i64))
+}
+
+/// RFC 822 date (`[Www, ]DD Mon YYYY HH:MM:SS ZONE`). Returns Unix seconds.
+pub fn parse_rfc822(raw: str) -> Option<i64> {
+    let parts = std.text.split_whitespace(raw.trim())
+    if parts.len() < 5 { return .None }
+    let idx = if parts.len() >= 6 { 1u64 } else { 0u64 }
+    let .Some(day) = parse_u64_opt(parts[idx]) else { return .None }
+    let month = month_from_name(parts[idx + 1])
+    if month == 0 { return .None }
+    let .Some(mut_year) = parse_i64_opt(parts[idx + 2]) else { return .None }
+    if mut_year < 100 { mut_year += 2000i64 }
+    if mut_year < 1970 || mut_year > 3000 { return .None }
+    let time = std.text.split(parts[idx + 3], ":")
+    if time.len() != 3 { return .None }
+    let .Some(hour) = parse_u64_opt(time[0]) else { return .None }
+    let .Some(minute) = parse_u64_opt(time[1]) else { return .None }
+    let .Some(second) = parse_u64_opt(time[2]) else { return .None }
+    if hour > 23 || minute > 59 || second > 60 { return .None }
+    let .Some(offset) = zone_offset(parts[idx + 4]) else { return .None }
+    if day == 0 || day > 31 { return .None }
+    let date_val = try { std.time.date(mut_year.to_i32(), std.time.Month(month), std.time.Day(day.to_u8()))? } catch { _ => return .None }
+    let days = std.time.days_from_civil(date_val)
+    let secs = days * 86400i64 + hour.to_i64() * 3600i64 + minute.to_i64() * 60i64 + second.to_i64() - offset
+    if secs > 0 { return .Some(secs) }
+    return .None
+}
+
+/// Parse a feed date: RFC 3339, then HTTP-date, then RFC 822; else `fallback`.
+pub fn parse_feed_date(raw: str, fallback: i64) -> i64 {
+    let s = raw.trim()
+    if s.is_empty() { return fallback }
+    if try_rfc3339_secs(s) is .Some(v) { return v }
+    if http.parse_date(s) is .Some(ts) {
+        let secs = ts.ns / 1_000_000_000i64
+        if secs > 0 { return secs }
+    }
+    if parse_rfc822(s) is .Some(v) { return v }
+    return fallback
+}
+
+// ---------------------------------------------------------------------------
+// Feed parsing
+// ---------------------------------------------------------------------------
+
+
+priv fn append_entry_text(mut e: FeedEntry, capture: str, text: str) {
+    if capture == "title" {
+        e.title.push(text)
+    } else if capture == "guid" || capture == "id" {
+        e.guid.push(text)
+    } else if capture == "link" {
+        e.link.push(text)
+    } else if capture == "description" || capture == "summary" {
+        e.summary_html.push(text)
+    } else if capture == "content" || capture == "encoded" {
+        e.content_html.push(text)
+    } else if capture == "pubDate" || capture == "published" || capture == "updated" {
+        e.date.push(text)
+    } else if capture == "author" || capture == "creator" || capture == "name" {
+        e.author.push(text)
+    }
+}
+
+priv fn is_capture_start(name: str) -> bool {
+    return name == "title" || name == "guid" || name == "id" || name == "link" || name == "description" || name == "summary" || name == "content" || name == "encoded" || name == "pubDate" || name == "published" || name == "updated" || name == "author" || name == "creator"
+}
+
+priv fn token_name(tok: xml.Token, buf: [u8]) -> str {
+    return std.text.from_utf8_lossy(tok.local(buf))
+}
+
+/// Parse RSS 2.0 `<item>` or Atom `<entry>` XML into entries.
+priv fn parse_feed_entries(body: str) -> Result<Vec<FeedEntry>, FetchError> {
+    let sc = xml.Scanner.new()
+    sc.push(body)
+    sc.finish()
+    let entries = Vec.new<FeedEntry>()
+    let open_tags = Vec.new<str>()
+    let cur = FeedEntry {}
+    let in_item = false
+    let capture: str = ""
+    let capture_tag: str = ""
+
+    while true {
+        let step = try { sc.next()? } catch { _ => return .Err(FetchError { message: "malformed feed XML" }) }
+        match step {
+            .Eof => break,
+            .NeedMore => return .Err(FetchError { message: "malformed feed XML" }),
+            .Token { token } => {
+                let buf = sc.buffer()
+                let kind = token.kind
+                if kind == .StartTag || kind == .EmptyTag {
+                    let name = token_name(token, buf)
+                    if kind == .StartTag {
+                        open_tags.push(name.clone())
+                    }
+                    if kind == .StartTag && (name == "item" || name == "entry") {
+                        in_item = true
+                        cur = FeedEntry {}
+                        capture = ""
+                        capture_tag = ""
+                        continue
+                    }
+                    if in_item && capture.is_empty() {
+                        if name == "link" {
+                            let href = token.attr(buf, "href")
+                            if href is .Some(a) {
+                                let v = a.value(buf)
+                                if !v.trim().is_empty() && cur.link.is_empty() {
+                                    cur.link = v.clone()
+                                }
+                            } else if kind == .StartTag {
+                                capture = "link"
+                                capture_tag = "link"
+                            }
+                        } else if is_capture_start(name) && kind == .StartTag {
+                            if (name == "pubDate" || name == "published" || name == "updated") && !cur.date.is_empty() {
+                                // keep the first date element
+                            } else {
+                                capture = name.clone()
+                                capture_tag = name.clone()
+                            }
+                        }
+                    }
+                } else if kind == .EndTag {
+                    let name = token_name(token, buf)
+                    if open_tags.is_empty() { return .Err(FetchError { message: "malformed feed XML" }) }
+                    let top = open_tags.pop() ?? ""
+                    if top != name { return .Err(FetchError { message: "malformed feed XML" }) }
+                    if in_item && !capture.is_empty() && name == capture_tag {
+                        capture = ""
+                        capture_tag = ""
+                    } else if in_item && (name == "item" || name == "entry") {
+                        if in_item {
+                            entries.push(cur.clone())
+                        }
+                        in_item = false
+                        capture = ""
+                        capture_tag = ""
+                        if entries.len() >= FEED_MAX_ENTRIES {
+                            return .Ok(entries)
+                        }
+                    }
+                } else if kind == .Text {
+                    if in_item && !capture.is_empty() {
+                        let decoded = xml.decode(token.content(buf))
+                        append_entry_text(mut cur, capture, decoded)
+                    }
+                } else if kind == .Cdata {
+                    if in_item && !capture.is_empty() {
+                        let raw_text = std.text.from_utf8_lossy(token.content(buf))
+                        append_entry_text(mut cur, capture, raw_text)
+                    }
+                }
+            },
+        }
+    }
+    if !open_tags.is_empty() {
+        return .Err(FetchError { message: "malformed feed XML" })
+    }
+    return .Ok(entries)
+}
+
+priv fn entry_to_raw(e: FeedEntry, feed_name: str, feed_host: str, now: i64) -> Option<RawItem> {
+    let link = e.link.trim().clone()
+    if link.is_empty() { return .None }
+    let .Some(canon) = canonical_url(link) else { return .None }
+    let _ = canon
+    let title = clean_text(e.title)
+    let body_html = if !e.content_html.trim().is_empty() { e.content_html.clone() } else { e.summary_html.clone() }
+    let summary_html = if !e.summary_html.trim().is_empty() { e.summary_html.clone() } else { body_html.clone() }
+    let body_text = extract_html_text_links(body_html)
+    let summary_text = extract_html_text(summary_html)
+    let summary = truncate_chars(summary_text, SUMMARY_CHARS)
+    let guid = if e.guid.trim().is_empty() { link.clone() } else { e.guid.trim().clone() }
+    let published = parse_feed_date(e.date, now)
+    let tags = Vec.with_capacity<str>(2u64)
+    tags.push("rss".clone())
+    if !feed_host.is_empty() { tags.push(feed_host.clone()) }
+    return .Some(RawItem {
+        source: "rss:${feed_name}",
+        external_id: guid,
+        url: link,
+        title,
+        summary,
+        author: clean_text(e.author),
+        tags,
+        published_at: published,
+        engagement: 0,
+        content_text: body_text,
+    })
+}
+
+/// Parse feed XML text into raw items for one configured feed.
+pub fn parse_feed(body: str, feed_name: str, feed_url: str, now: i64) -> Result<Vec<RawItem>, FetchError> {
+    if body.trim().is_empty() {
+        return .Err(FetchError { message: "empty feed" })
+    }
+    let entries = parse_feed_entries(body)?
+    let host = host_of_url(feed_url)
+    let items = Vec.with_capacity<RawItem>(entries.len())
+    for e in move entries {
+        match entry_to_raw(e, feed_name, host, now) {
+            .Some(it) => items.push(it),
+            .None => (),
+        }
+    }
+    return .Ok(items)
+}
+
+/// Fetch and parse one configured RSS/Atom feed.
+pub fn fetch_feed(feed: RssFeed, now: i64) -> Result<Vec<RawItem>, FetchError> needs { http.Client } {
+    if canonical_url(feed.url) is .None {
+        return .Err(FetchError { message: "invalid feed URL" })
+    }
+    let resp = http_get(feed.url, "", "application/rss+xml, application/atom+xml, application/xml, text/xml, */*", HTTP_TIMEOUT_MS)?
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(FetchError { message: http_error_message("feed fetch failed", resp.status, resp) })
+    }
+    let body = response_text(resp)?
+    return parse_feed(body, feed.name, feed.url, now)
+}
+
+pub fn run_rss(enabled: bool, feeds: Vec<RssFeed>, now: i64) -> SourceOutcome needs { http.Client } {
+    let source = "rss"
+    if !enabled {
+        return SourceOutcome { source: source.clone(), ok: true, status: "rss disabled", items: Vec.new() }
+    }
+    if feeds.is_empty() {
+        return SourceOutcome { source: source.clone(), ok: true, status: "RSS skipped: no feeds configured", items: Vec.new() }
+    }
+    let items = Vec.new<RawItem>()
+    let errs = Vec.new<str>()
+    for feed in feeds {
+        match fetch_feed(feed, now) {
+            .Ok(xs) => for x in move xs {
+                items.push(x)
+            },
+            .Err(e) => errs.push("rss:${feed.name}: ${e.message}"),
+        }
+    }
+    if errs.len() > 0 {
+        let msg = ""
+        let first = true
+        for e in errs {
+            if !first { msg.push("; ") }
+            msg.push(e.clone())
+            first = false
+        }
+        return SourceOutcome { source: source.clone(), ok: false, status: "${msg} (rss: ${items.len()} items)", items }
+    }
+    return SourceOutcome { source: source.clone(), ok: true, status: "rss: ${items.len()} items", items }
+}

@@ -1,0 +1,420 @@
+namespace bloodnews
+
+priv fn str_list(xs: [str]) -> Vec<str> {
+    let out = Vec.with_capacity<str>(xs.len())
+    for x in xs { out.push(x.clone()) }
+    out
+}
+
+test "sources_canonical_url_rules" {
+    let c = canonical_url("HTTPS://WWW.Example.COM/Path/?utm_source=news&utm_medium=x&fbclid=1&gclid=2&ref=hn&ref_src=tw&keep=yes#frag") ?? ""
+    assert c == "https://example.com/Path?keep=yes"
+    let d = canonical_url("https://www.example.com/") ?? ""
+    assert d == "https://example.com"
+    let e = canonical_url("https://example.com:443/a/") ?? ""
+    assert e == "https://example.com/a"
+    let f = canonical_url("http://example.com:8080/a") ?? ""
+    assert f == "http://example.com:8080/a"
+    assert canonical_url("ftp://example.com/x") == .None
+    assert canonical_url("javascript:alert(1)") == .None
+    assert canonical_url("") == .None
+    assert canonical_url("https://example.com/path?ref=abc&x=1") == .Some("https://example.com/path?x=1")
+}
+
+test "sources_normalize_item" {
+    let now = 1_700_000_000i64
+    let raw = RawItem {
+        source: "hackernews",
+        external_id: "42",
+        url: "https://www.example.com/a/?utm_campaign=z#top",
+        title: "  Local\u{0007} LLM   news\n",
+        summary: "  hello\t\tworld  ",
+        author: " alice ",
+        tags: str_list(["AI", "Machine Learning", "ai", "a  b", "c", "d", "e", "f", "g", "h"]),
+        published_at: 0,
+        engagement: -5,
+        content_text: "",
+    }
+    let item = normalize_item(raw, now) ?? fail ConfigError { message: "normalize failed" }
+    assert item.canonical_url == "https://example.com/a"
+    assert item.title == "Local LLM news"
+    assert item.summary == "hello world"
+    assert item.author == "alice"
+    assert item.tags.len() == 8
+    assert item.tags[0] == "ai"
+    assert item.tags[1] == "machine-learning"
+    assert item.tags[2] == "a-b"
+    assert item.topics.contains("ai")
+    assert item.published_at == now
+    assert item.engagement == 0
+    assert item.fetched_at == now
+
+    let bad = RawItem { source: "x", url: "notaurl", title: "t" }
+    assert normalize_item(bad, now) is .None
+}
+
+test "sources_hn_parses_and_merges" {
+    let body_a = """
+    {"hits":[
+      {"objectID":"101","title":"Show HN: Local LLM","url":"https://www.Example.com/post/?utm_source=x&ref=y#frag","author":"alice","points":120,"num_comments":30,"created_at_i":1700000000,"story_text":null},
+      {"objectID":"102","title":"Ask HN: text post","url":null,"author":"bob","points":10,"num_comments":5,"created_at_i":1700000100,"story_text":"<p>Hello <b>world</b></p>"}
+    ]}
+    """
+    let body_b = """
+    {"hits":[
+      {"objectID":"101","title":"Duplicate","url":"https://example.com/dup","author":"alice","points":999,"num_comments":9,"created_at_i":1700000000,"story_text":null},
+      {"objectID":"103","title":"Third story","url":"https://example.org/3","author":"carol","points":50,"num_comments":4,"created_at_i":1700000200,"story_text":null}
+    ]}
+    """
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/api/v1/search", 200, body_a)
+        http.ClientStubCtrl.on_get("/api/v1/search_by_date", 200, body_b)
+        let out = run_hackernews(true, 1700000300i64)
+        assert out.ok
+        assert out.items.len() == 3
+        let first = out.items[0]
+        assert first.title == "Show HN: Local LLM"
+        assert first.external_id == "101"
+        assert canonical_url(first.url) == .Some("https://example.com/post")
+        assert first.author == "alice"
+        assert first.published_at == 1700000000
+        assert first.engagement == 150
+        assert first.tags.contains("hackernews")
+        let second = out.items[1]
+        assert second.external_id == "102"
+        assert second.url == "https://news.ycombinator.com/item?id=102"
+        assert second.content_text == "Hello world"
+        assert out.items[2].external_id == "103"
+        assert out.status.contains("3 items")
+    }
+}
+
+test "sources_hn_partial_failure_still_merges" {
+    let body_b = """
+    {"hits":[{"objectID":"201","title":"Only recent","url":"https://example.org/201","author":"carol","points":5,"num_comments":1,"created_at_i":1700000200,"story_text":null}]}
+    """
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/api/v1/search", 500, "server error")
+        http.ClientStubCtrl.on_get("/api/v1/search_by_date", 200, body_b)
+        let out = run_hackernews(true, 1700000300i64)
+        assert !out.ok
+        assert out.items.len() == 1
+        assert out.status.contains("HTTP 500")
+    }
+}
+
+test "sources_devto_parses" {
+    let body = """
+    [{"id":555,"title":"Rust tips","description":"Ten tips","url":"https://dev.to/u/rust-tips","user":{"name":"Dev Author"},"tag_list":["rust","webdev"],"positive_reactions_count":40,"comments_count":2,"published_at":"2024-01-02T03:04:05Z"}]
+    """
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/api/articles", 200, body)
+        let out = run_devto(true, 1700000300i64)
+        assert out.ok
+        assert out.items.len() == 1
+        let it = out.items[0]
+        assert it.source == "devto"
+        assert it.external_id == "555"
+        assert it.title == "Rust tips"
+        assert it.summary == "Ten tips"
+        assert it.author == "Dev Author"
+        assert it.tags.contains("rust")
+        assert it.tags.contains("devto")
+        assert it.engagement == 42
+        assert it.published_at == 1704164645
+    }
+}
+
+test "sources_github_parses_and_rate_limit" {
+    let body = """
+    {"items":[{"id":7,"full_name":"acme/widget","html_url":"https://github.com/acme/widget","description":"A widget for AI agents","owner":{"login":"acme"},"topics":["llm","agents"],"stargazers_count":1500,"created_at":"2024-02-03T04:05:06Z"}]}
+    """
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/search/repositories", 200, body)
+        let qs = str_list(["topic:llm pushed:>{7d} stars:>200"])
+        let out = run_github(true, "test-token", qs, 1700000300i64)
+        assert out.ok
+        assert out.items.len() == 1
+        let it = out.items[0]
+        assert it.external_id == "acme/widget"
+        assert it.title == "acme/widget"
+        assert it.summary == "A widget for AI agents"
+        assert it.author == "acme"
+        assert it.tags.contains("llm")
+        assert it.tags.contains("github")
+        assert it.engagement == 1500
+        assert !out.status.contains("test-token")
+        assert !it.content_text.contains("test-token")
+        assert !it.summary.contains("test-token")
+    }
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/search/repositories", 429, "rate limit")
+        let qs = str_list(["stars:>20"])
+        let out = run_github(true, "ghp_sentinel_token_value", qs, 1700000300i64)
+        assert !out.ok
+        assert out.status.contains("GitHub rate limited")
+        assert out.status.contains("429")
+        assert !out.status.contains("ghp_sentinel_token_value")
+    }
+}
+
+test "sources_dailydev_skip_and_parse" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let skipped = run_dailydev(true, "", 1700000300i64)
+        assert skipped.ok
+        assert skipped.items.is_empty()
+        assert skipped.status == "daily.dev skipped: set DAILY_DEV_TOKEN"
+    }
+    let body = """
+    [{"id":"dd-1","title":"Daily AI","summary":"A summary","url":"https://daily.example.com/ai","author":{"name":"Dana"},"tags":["ai"],"numUpvotes":12,"numComments":3,"publishedAt":"2024-03-04T05:06:07Z","source":{"name":"The Daily"}}]
+    """
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/public/v1/feeds/popular", 200, body)
+        let out = run_dailydev(true, "tok", 1700000300i64)
+        assert out.ok
+        assert out.items.len() == 1
+        let it = out.items[0]
+        assert it.external_id == "dd-1"
+        assert it.summary == "A summary"
+        assert it.author == "Dana"
+        assert it.tags.contains("dailydev")
+        assert it.tags.contains("The Daily")
+        assert it.engagement == 15
+    }
+}
+
+test "sources_reddit_skip_without_creds" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.tasks.PoolTasks } {
+        let out = run_reddit(true, str_list(["LocalLLaMA"]), "", "", 1700000300i64)
+        assert out.ok
+        assert out.items.is_empty()
+        assert out.status == "Reddit skipped: set REDDIT_CLIENT_ID/REDDIT_CLIENT_SECRET or add an RSS feed"
+    }
+}
+
+test "sources_reddit_oauth_and_listing" {
+    let token_body = "{\"access_token\":\"tok123\",\"token_type\":\"bearer\",\"expires_in\":3600}"
+    let listing_body = """
+    {"kind":"Listing","data":{"children":[
+      {"kind":"t3","data":{"id":"abc","title":"Self post","url":"https://www.reddit.com/r/LocalLLaMA/comments/abc/self_post/","author":"u1","score":50,"num_comments":10,"created_utc":1700000000,"selftext":"Body text here","permalink":"/r/LocalLLaMA/comments/abc/self_post/","is_self":true,"link_flair_text":"Guide","subreddit":"LocalLLaMA"}},
+      {"kind":"t3","data":{"id":"def","title":"Link post","url":"https://example.com/news","author":"u2","score":5,"num_comments":1,"created_utc":1700000001,"selftext":"","permalink":"/r/LocalLLaMA/comments/def/link/","is_self":false,"link_flair_text":null,"subreddit":"LocalLLaMA"}}
+    ]}}
+    """
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.tasks.PoolTasks } {
+        http.ClientStubCtrl.on_post("/api/v1/access_token", 200, token_body)
+        http.ClientStubCtrl.on_get("/r/LocalLLaMA/hot", 200, listing_body)
+        let out = run_reddit(true, str_list(["LocalLLaMA"]), "cid", "csecret", 1700000300i64)
+        assert out.ok
+        assert out.items.len() == 2
+        let self_post = out.items[0]
+        assert self_post.source == "reddit"
+        assert self_post.external_id == "abc"
+        assert self_post.url == "https://www.reddit.com/r/LocalLLaMA/comments/abc/self_post/"
+        assert self_post.content_text == "Body text here"
+        assert self_post.tags.contains("r/LocalLLaMA")
+        assert self_post.tags.contains("Guide")
+        assert self_post.engagement == 60
+        assert self_post.published_at == 1700000000
+        let link_post = out.items[1]
+        assert link_post.url == "https://example.com/news"
+        assert link_post.author == "u2"
+    }
+}
+
+priv const RSS_SAMPLE: str = """
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+<channel>
+  <title>Example Feed</title>
+  <item>
+    <title>First &amp; Best</title>
+    <link>https://example.com/first</link>
+    <guid isPermaLink="false">guid-1</guid>
+    <description>&lt;p&gt;Short &lt;b&gt;summary&lt;/b&gt; text.&lt;/p&gt;</description>
+    <content:encoded><![CDATA[<p>Full body paragraph.</p><p>Second paragraph.</p>]]></content:encoded>
+    <pubDate>Tue, 02 Jan 2024 03:04:05 GMT</pubDate>
+    <dc:creator>Jane Doe</dc:creator>
+  </item>
+  <item>
+    <title>Item without guid</title>
+    <link>https://example.com/second</link>
+    <description>Plain text</description>
+    <pubDate>Wed, 03 Jan 2024 00:00:00 +0200</pubDate>
+    <author>john@example.com (John)</author>
+  </item>
+</channel>
+</rss>
+"""
+
+test "sources_rss_parses_rss2" {
+    let now = 1700000300i64
+    let items = try { parse_feed(RSS_SAMPLE, "example", "https://feeds.example.com/rss", now)? } catch { e => fail ConfigError { message: e.message } }
+    assert items.len() == 2
+    let a = items[0]
+    assert a.source == "rss:example"
+    assert a.external_id == "guid-1"
+    assert a.url == "https://example.com/first"
+    assert a.title == "First & Best"
+    assert a.summary == "Short summary text."
+    assert a.content_text.contains("Full body paragraph.")
+    assert a.content_text.contains("Second paragraph.")
+    assert a.author == "Jane Doe"
+    assert a.tags.contains("rss")
+    assert a.tags.contains("feeds.example.com")
+    assert a.published_at == 1704164645
+    let b = items[1]
+    assert b.external_id == "https://example.com/second"
+    assert b.summary == "Plain text"
+    assert b.author == "john@example.com (John)"
+    // 2024-01-03T00:00:00+02:00 == 2024-01-02T22:00:00Z
+    assert b.published_at == 1704232800
+}
+
+test "sources_rss_parses_atom" {
+    let atom = """
+    <feed xmlns="http://www.w3.org/2005/Atom">
+      <title>Atom Feed</title>
+      <entry>
+        <id>tag:example.com,2024:1</id>
+        <title>Atom Entry</title>
+        <link rel="alternate" href="https://example.com/atom-1"/>
+        <published>2024-05-06T07:08:09Z</published>
+        <updated>2024-05-07T00:00:00Z</updated>
+        <author><name>Atom Author</name></author>
+        <summary>Short atom summary</summary>
+        <content type="html">&lt;p&gt;Atom body&lt;/p&gt;</content>
+      </entry>
+    </feed>
+    """
+    let items = try { parse_feed(atom, "atomfeed", "https://atom.example.com/feed", 1700000300i64)? } catch { e => fail ConfigError { message: e.message } }
+    assert items.len() == 1
+    let a = items[0]
+    assert a.external_id == "tag:example.com,2024:1"
+    assert a.url == "https://example.com/atom-1"
+    assert a.title == "Atom Entry"
+    assert a.author == "Atom Author"
+    assert a.summary == "Short atom summary"
+    assert a.content_text == "Atom body"
+    assert a.published_at == 1714979289
+}
+
+test "sources_rss_empty_and_malformed" {
+    let empty = "<rss version=\"2.0\"><channel><title>Nothing</title></channel></rss>"
+    let ok = try { parse_feed(empty, "empty", "https://example.com/rss", 1000i64)? } catch { e => fail ConfigError { message: e.message } }
+    assert ok.is_empty()
+    match parse_feed("<rss><channel><item><title>broken", "bad", "https://example.com/rss", 1000i64) {
+        .Ok(_) => fail ConfigError { message: "malformed feed should fail" },
+        .Err(e) => assert e.message.contains("malformed"),
+    }
+    match parse_feed("   ", "bad", "https://example.com/rss", 1000i64) {
+        .Ok(_) => fail ConfigError { message: "empty body should fail" },
+        .Err(e) => assert e.message.contains("empty"),
+    }
+}
+
+test "sources_rss_dates" {
+    assert parse_rfc822("Tue, 02 Jan 2024 03:04:05 GMT") == .Some(1704164645i64)
+    assert parse_rfc822("2 Jan 2024 03:04:05 UTC") == .Some(1704164645i64)
+    assert parse_rfc822("Tue, 02 Jan 2024 05:04:05 +0200") == .Some(1704164645i64)
+    assert parse_rfc822("not a date") == .None
+    assert parse_feed_date("2024-01-02T03:04:05Z", 99i64) == 1704164645i64
+    assert parse_feed_date("garbage", 99i64) == 99i64
+    assert parse_feed_date("", 99i64) == 99i64
+}
+
+test "sources_rss_http_failure_message" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/rss", 200, RSS_SAMPLE)
+        http.ClientStubCtrl.on_get("/bad", 500, "oops")
+        let feeds = Vec.new<RssFeed>()
+        feeds.push(RssFeed { name: "good", url: "https://feeds.example.com/rss" })
+        feeds.push(RssFeed { name: "bad", url: "https://feeds.example.com/bad" })
+        let out = run_rss(true, feeds, 1700000300i64)
+        assert !out.ok
+        assert out.status.contains("rss:bad")
+        assert out.status.contains("HTTP 500")
+        assert out.items.len() == 2
+    }
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let out = run_rss(true, Vec.new<RssFeed>(), 1700000300i64)
+        assert out.ok
+        assert out.status == "RSS skipped: no feeds configured"
+    }
+}
+
+test "sources_refresh_all_partial_failure" {
+    let hn_body = """
+    {"hits":[{"objectID":"1","title":"HN item","url":"https://example.com/hn","author":"a","points":1,"num_comments":1,"created_at_i":1700000000,"story_text":null}]}
+    """
+    let gh_body = """
+    {"items":[{"id":9,"full_name":"acme/x","html_url":"https://github.com/acme/x","description":"repo","owner":{"login":"acme"},"topics":["ai"],"stargazers_count":3,"created_at":"2024-01-01T00:00:00Z"}]}
+    """
+    let rss_body = "<rss version=\"2.0\"><channel><title>F</title><item><title>RSS item</title><link>https://example.com/rssitem</link><guid>r1</guid><description>d</description></item></channel></rss>"
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Process.Test, std.tasks.PoolTasks, std.sys.Clock.Fixed, std.sys.Env.Test } {
+        http.ClientStubCtrl.on_get("/api/v1/search", 200, hn_body)
+        http.ClientStubCtrl.on_get("/api/v1/search_by_date", 200, hn_body)
+        http.ClientStubCtrl.on_get("/api/articles", 500, "boom")
+        http.ClientStubCtrl.on_get("/search/repositories", 200, gh_body)
+        http.ClientStubCtrl.on_get("/rss", 200, rss_body)
+        let feeds = Vec.new<RssFeed>()
+        feeds.push(RssFeed { name: "feed", url: "https://feeds.example.com/rss" })
+        let cfg = Config {
+            hackernews: true,
+            devto: true,
+            github: true,
+            dailydev: false,
+            reddit: false,
+            rss: true,
+            github_queries: str_list(["stars:>20"]),
+            rss_feeds: feeds,
+        }
+        let secrets = ApiSecrets { github_token: "t".clone() }
+        let out = refresh_all(cfg, secrets, 1700000300i64, Vec.new<CursorEntry>(), Vec.new<str>())
+        let sources = Vec.new<str>()
+        let devto_ok = true
+        let devto_msg = ""
+        for s in out.statuses {
+            sources.push(s.source.clone())
+            if s.source == "devto" {
+                devto_ok = s.ok
+                devto_msg = s.message.clone()
+            }
+        }
+        assert out.items.len() == 3
+        assert sources.contains("hackernews")
+        assert sources.contains("devto")
+        assert sources.contains("github")
+        assert sources.contains("rss")
+        assert !devto_ok
+        assert devto_msg.contains("HTTP 500")
+    }
+}
+
+test "sources_redact_url_secrets_strips_credentials_and_queries" {
+    let msg = "connect failed for https://alice:secret@example.com/feed?token=abc&x=1 next"
+    let red = redact_url_secrets(msg)
+    assert !red.contains("alice")
+    assert !red.contains("secret")
+    assert !red.contains("token=abc")
+    assert red.contains("https://[redacted]@example.com/feed[redacted] next")
+    let unicode = "café — https://example.com/a?key=1 — ok"
+    let red2 = redact_url_secrets(unicode)
+    assert red2.contains("café — ")
+    assert red2.contains("— ok")
+    assert !red2.contains("key=1")
+}
+
+test "sources_feed_entry_cap_bounds_parse" {
+    let body = std.text.with_capacity(100_000u64)
+    body.push("<rss version=\"2.0\"><channel>")
+    let i = 0u64
+    while i < 510 {
+        body.push("<item><title>T${i}</title><link>https://example.com/${i}</link><guid>g${i}</guid><description>d</description></item>")
+        i += 1
+    }
+    body.push("</channel></rss>")
+    match parse_feed(body, "feed", "https://example.com/feed", 1700000300i64) {
+        .Ok(items) => assert items.len() == FEED_MAX_ENTRIES,
+        .Err(_) => assert false,
+    }
+}

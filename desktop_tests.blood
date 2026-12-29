@@ -1,0 +1,1505 @@
+namespace bloodnews
+
+priv fn d_item(id: u64, title: str, source: str, read: bool, starred: bool) -> ItemView {
+    let it = Item {
+        id,
+        source: source.clone(),
+        external_id: "ext-${id}".clone(),
+        url: "https://example.com/item-${id}".clone(),
+        canonical_url: "https://example.com/item-${id}".clone(),
+        title: title.clone(),
+        summary: "Summary for ${title}".clone(),
+        author: "author-${id}".clone(),
+        read,
+        starred,
+    }
+    let label = source_label_for(it)
+    return ItemView { item: it, score: 100.0 - id.to_f64(), source_label: label }
+}
+
+priv fn d_topic_item(id: u64, title: str, source: str, topics: Vec<str>) -> ItemView {
+    let iv = d_item(id, title, source, false, false)
+    iv.item.topics = topics.clone()
+    return iv
+}
+
+priv fn d_pv() -> Vec<ProviderInfo> {
+    return provider_infos([true, false, true, false])
+}
+
+test "desktop_prefetches_article_excerpt_for_blank_stories" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        let items = Vec.new<ItemView>()
+        let iv = d_item(11, "Blank preview story", "hackernews", false, false)
+        iv.item.summary = "".clone()
+        iv.item.content_text = "".clone()
+        items.push(iv)
+        let st = DState {}
+        st.ui.items = items
+        st.ui.now = 1700000300
+        rebuild_visible(mut st.ui)
+        let db_ch = std.sync.Channel.new<DbCmd>(8)
+        let fetch_ch = std.sync.Channel.new<FetchCmd>(8)
+        let ai_ch = std.sync.Channel.new<AiCmd>(8)
+        let inbox = std.sync.Channel.new<Msg>(8)
+        let db_tx = db_ch.sink()
+        let fetch_tx = fetch_ch.sink()
+        let ai_tx = ai_ch.sink()
+        let cmds = ui.Cmds.new<DMsg>()
+
+        desktop_update(mut st, DMsg.Poll, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        match fetch_ch.try_recv() {
+            .Ok(.LoadArticle { id }) => assert id == 11u64,
+            _ => assert false,
+        }
+        desktop_update(mut st, DMsg.Poll, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        match fetch_ch.try_recv() {
+            .Err(.Empty) => (),
+            _ => assert false,
+        }
+
+        std.sync.Sink.release(move db_tx)
+        std.sync.Sink.release(move fetch_tx)
+        std.sync.Sink.release(move ai_tx)
+        std.sync.Channel.release(move inbox)
+        std.sync.Channel.release(move db_ch)
+        std.sync.Channel.release(move fetch_ch)
+        std.sync.Channel.release(move ai_ch)
+    }
+}
+
+test "desktop_blood_drop_cycle_phase" {
+    assert drop_cycle_forward(0i64)
+    assert drop_cycle_forward(1199i64)
+    assert !drop_cycle_forward(1200i64)
+    assert !drop_cycle_forward(2399i64)
+    assert drop_cycle_forward(2400i64)
+    assert drop_cycle_forward(-1i64)
+}
+
+test "desktop_new_stories_notify_mark_badges_and_expire" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        let items = Vec.new<ItemView>()
+        items.push(d_item(1, "First story", "hackernews", false, false))
+        let st = DState {}
+        st.ui.items = items
+        st.ui.now = 1700000300
+        rebuild_visible(mut st.ui)
+        assert st.ui.visible.len() == 1u64
+
+        let db_ch = std.sync.Channel.new<DbCmd>(8)
+        let fetch_ch = std.sync.Channel.new<FetchCmd>(8)
+        let ai_ch = std.sync.Channel.new<AiCmd>(8)
+        let inbox = std.sync.Channel.new<Msg>(8)
+        let inbox_tx = inbox.sink()
+        let db_tx = db_ch.sink()
+        let fetch_tx = fetch_ch.sink()
+        let ai_tx = ai_ch.sink()
+        let cmds = ui.Cmds.new<DMsg>()
+
+        let next = Vec.new<ItemView>()
+        next.push(d_item(1, "First story", "hackernews", false, false))
+        next.push(d_item(2, "Fresh arrival", "devto", false, false))
+        let _ = inbox_tx.try_send(Msg.Items { items: next })
+        desktop_update(mut st, DMsg.Poll, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.toast_title == "New story"
+        assert st.toast_detail == "Fresh arrival"
+        assert st.new_ids.contains(2u64)
+        assert st.new_until > 0i64
+        assert cmds.len() == 1u64
+        let seq = st.toast_seq
+
+        desktop_update(mut st, DMsg.ToastExpire { seq: seq + 1u64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.toast_title == "New story"
+        desktop_update(mut st, DMsg.ToastExpire { seq }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.toast_title.is_empty()
+
+        desktop_update(mut st, DMsg.Poll, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        desktop_update(mut st, DMsg.ToastDismiss, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.toast_title.is_empty()
+
+        std.sync.Sink.release(move inbox_tx)
+        std.sync.Sink.release(move db_tx)
+        std.sync.Sink.release(move fetch_tx)
+        std.sync.Sink.release(move ai_tx)
+        std.sync.Channel.release(move inbox)
+        std.sync.Channel.release(move db_ch)
+        std.sync.Channel.release(move fetch_ch)
+        std.sync.Channel.release(move ai_ch)
+    }
+}
+
+test "desktop_search_filter_move_select_and_commands" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        let items = Vec.new<ItemView>()
+        items.push(d_item(1, "Plain story", "hackernews", false, false))
+        items.push(d_item(2, "Rust async story", "devto", true, true))
+        let st = DState {}
+        st.ui.items = items
+        st.ui.providers = d_pv()
+        st.ui.provider_ix = 0
+        st.ui.now = 1700000300
+        rebuild_visible(mut st.ui)
+        assert st.ui.visible.len() == 2
+
+        let db_ch = std.sync.Channel.new<DbCmd>(8)
+        let fetch_ch = std.sync.Channel.new<FetchCmd>(8)
+        let ai_ch = std.sync.Channel.new<AiCmd>(8)
+        let inbox = std.sync.Channel.new<Msg>(8)
+        let inbox_tx = inbox.sink()
+        let db_tx = db_ch.sink()
+        let fetch_tx = fetch_ch.sink()
+        let ai_tx = ai_ch.sink()
+        let cmds = ui.Cmds.new<DMsg>()
+
+        // Search narrows visible list.
+        desktop_update(mut st, DMsg.SearchChanged { text: "rust" }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.query == "rust"
+        assert st.ui.visible.len() == 1 && st.ui.visible[0] == 2
+        desktop_update(mut st, DMsg.SearchChanged { text: "" }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.visible.len() == 2
+
+        // Filters.
+        desktop_update(mut st, DMsg.Filter { f: Filter.Starred }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.visible.len() == 1 && st.ui.visible[0] == 2
+        desktop_update(mut st, DMsg.Filter { f: Filter.Unread }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.visible.len() == 1 && st.ui.visible[0] == 1
+        desktop_update(mut st, DMsg.Filter { f: Filter.All }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.visible.len() == 2
+
+        // Move changes selection only; it must not open/mark/read/fetch.
+        st.ui.selected_ix = 0
+        st.ui.selected_id = .Some(1u64)
+        desktop_update(mut st, DMsg.Move { delta: 1 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.selected_ix == 1
+        assert st.ui.selected_id == .Some(2u64)
+        assert st.ui.mode == Mode.Feed
+        assert !st.ui.reader_loading
+        match db_ch.try_recv() {
+            .Err(.Empty) => (),
+            _ => assert false,
+        }
+        match fetch_ch.try_recv() {
+            .Err(.Empty) => (),
+            _ => assert false,
+        }
+
+        // Select opens the unread item, marks it read, and loads its body.
+        desktop_update(mut st, DMsg.Select { id: 1u64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.mode == Mode.Reader
+        assert st.ui.reader_item == .Some(1u64)
+        assert st.ui.reader_loading
+        match db_ch.try_recv() {
+            .Ok(.MarkRead { id }) => assert id == 1u64,
+            _ => assert false,
+        }
+        match fetch_ch.try_recv() {
+            .Ok(.LoadArticle { id }) => assert id == 1u64,
+            _ => assert false,
+        }
+
+        // AI summary uses the selected provider and its model override.
+        st.ui.models.insert("claude".clone(), "sonnet-x".clone())
+        desktop_update(mut st, DMsg.Summarize { regenerate: false }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.ai_running
+        match ai_ch.try_recv() {
+            .Ok(.Summary { id, provider, model }) => {
+                assert id == 1u64
+                assert provider == "claude"
+                assert model == "sonnet-x"
+            },
+            _ => assert false,
+        }
+
+        // Worker reply updates the item and clears the busy flag via Poll.
+        let _ = inbox_tx.try_send(Msg.Summary { id: 1u64, provider: "claude".clone(), text: "TL;DR: ok".clone(), error: .None })
+        desktop_update(mut st, DMsg.Poll, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert !st.ui.ai_running
+        assert st.ui.items[0].item.ai_summary == "TL;DR: ok"
+
+        // Open URL and save/star/delete emit expected commands.
+        let _ = cmds
+        std.sync.Sink.release(move inbox_tx)
+        std.sync.Sink.release(move db_tx)
+        std.sync.Sink.release(move fetch_tx)
+        std.sync.Sink.release(move ai_tx)
+        std.sync.Channel.release(move inbox)
+        std.sync.Channel.release(move db_ch)
+        std.sync.Channel.release(move fetch_ch)
+        std.sync.Channel.release(move ai_ch)
+    }
+}
+
+test "desktop_provider_model_persist_and_brief_request" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("/cfg")?
+        std.sys.Fs.write_atomic("/cfg/config.toml", DEFAULT_CONFIG)?
+        let items = Vec.new<ItemView>()
+        items.push(d_item(1, "A story", "hackernews", false, false))
+        let st = DState {}
+        st.ui.items = items
+        st.ui.providers = d_pv()
+        st.ui.provider_ix = 0
+        st.ui.now = 1700000300
+        st.ui.config_path = "/cfg/config.toml".clone()
+        rebuild_visible(mut st.ui)
+        let db_ch = std.sync.Channel.new<DbCmd>(8)
+        let fetch_ch = std.sync.Channel.new<FetchCmd>(8)
+        let ai_ch = std.sync.Channel.new<AiCmd>(8)
+        let inbox = std.sync.Channel.new<Msg>(8)
+        let db_tx = db_ch.sink()
+        let fetch_tx = fetch_ch.sink()
+        let ai_tx = ai_ch.sink()
+        let cmds = ui.Cmds.new<DMsg>()
+
+        desktop_update(mut st, DMsg.ProviderSet { ix: 2u64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.provider_ix == 2u64
+        desktop_update(mut st, DMsg.ModelSet { provider: "opencode".clone(), model: "opencode-go/m1".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        desktop_update(mut st, DMsg.Poll, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+
+        // Requesting a brief asks the DB worker for today's cached brief.
+        desktop_update(mut st, DMsg.Brief, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.brief_requested
+        assert st.ui.brief_loading
+        match db_ch.try_recv() {
+            .Ok(.GetBrief { day, provider }) => {
+                assert !day.is_empty()
+                assert provider == "opencode"
+            },
+            _ => assert false,
+        }
+
+        std.sync.Sink.release(move db_tx)
+        std.sync.Sink.release(move fetch_tx)
+        std.sync.Sink.release(move ai_tx)
+        std.sync.Channel.release(move inbox)
+        std.sync.Channel.release(move db_ch)
+        std.sync.Channel.release(move fetch_ch)
+        std.sync.Channel.release(move ai_ch)
+
+        let text = std.sys.Fs.read_text("/cfg/config.toml")?
+        let saved = match parse_config(text) {
+            .Ok(c) => c,
+            .Err(e) => fail ConfigError { message: e.message },
+        }
+        assert saved.llm_provider == "opencode"
+        match saved.llm_models.lookup("opencode") {
+            .Some(m) => assert m == "opencode-go/m1",
+            .None => assert false,
+        }
+    }
+}
+
+
+test "desktop_easter_egg_and_focus_search_messages" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        let st = DState {}
+        st.ui.now = 1700000300
+        let db_ch = std.sync.Channel.new<DbCmd>(4)
+        let fetch_ch = std.sync.Channel.new<FetchCmd>(4)
+        let ai_ch = std.sync.Channel.new<AiCmd>(4)
+        let inbox = std.sync.Channel.new<Msg>(4)
+        let db_tx = db_ch.sink()
+        let fetch_tx = fetch_ch.sink()
+        let ai_tx = ai_ch.sink()
+        let cmds = ui.Cmds.new<DMsg>()
+        for _i in 0..4u64 {
+            desktop_update(mut st, DMsg.EggClick, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+            assert !st.blood_mode
+            assert st.modal == DeskModal.None
+        }
+        desktop_update(mut st, DMsg.EggClick, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.blood_mode
+        assert st.modal == DeskModal.Egg
+        desktop_update(mut st, DMsg.EggNormal, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert !st.blood_mode
+        assert st.modal == DeskModal.None
+        desktop_update(mut st, DMsg.EggTrigger, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.blood_mode && st.modal == DeskModal.Egg
+        desktop_update(mut st, DMsg.EggKeep, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.blood_mode && st.modal == DeskModal.None
+
+        desktop_update(mut st, DMsg.FocusSearch, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert !cmds.is_empty()
+        match cmds.pop() {
+            .Some(.Focus { key }) => assert key == ui.key("root").child("app").child("header_wrap").child("header").child("search"),
+            _ => assert false,
+        }
+
+        std.sync.Sink.release(move db_tx)
+        std.sync.Sink.release(move fetch_tx)
+        std.sync.Sink.release(move ai_tx)
+        std.sync.Channel.release(move inbox)
+        std.sync.Channel.release(move db_ch)
+        std.sync.Channel.release(move fetch_ch)
+        std.sync.Channel.release(move ai_ch)
+    }
+}
+
+
+test "desktop_poll_keeps_read_story_order_stable_and_sets_brief_status" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        let st = DState {}
+        st.ui.now = 1700000300
+        let db_ch = std.sync.Channel.new<DbCmd>(4)
+        let fetch_ch = std.sync.Channel.new<FetchCmd>(4)
+        let ai_ch = std.sync.Channel.new<AiCmd>(4)
+        let inbox = std.sync.Channel.new<Msg>(4)
+        let inbox_tx = inbox.sink()
+        let db_tx = db_ch.sink()
+        let fetch_tx = fetch_ch.sink()
+        let ai_tx = ai_ch.sink()
+        let cmds = ui.Cmds.new<DMsg>()
+
+        let a = d_item(1, "Already read story", "hackernews", true, false)
+        a.score = 10.0
+        let b = d_item(2, "Fresh unread story", "hackernews", false, false)
+        b.score = 10.1
+        let items = Vec.new<ItemView>()
+        items.push(b.clone())
+        items.push(a.clone())
+        let _ = inbox_tx.try_send(Msg.Items { items: items })
+        desktop_update(mut st, DMsg.Poll, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        // Read penalty is neutralized for desktop ordering: effective scores are 10.25 vs 10.1.
+        assert st.ui.items.len() == 2
+        assert st.ui.items[0].item.id == 1u64
+        assert st.ui.visible[0] == 1u64
+
+        // A cached brief reply updates mode and status.
+        let _ = inbox_tx.try_send(Msg.BriefLookup { day: "2026-12-27".clone(), provider: "opencode".clone(), text: "## Brief".clone() })
+        st.ui.brief_requested = true
+        st.ui.status = "Loading today's brief…".clone()
+        st.ui.status_tone = Tone.Info
+        desktop_update(mut st, DMsg.Poll, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.mode == Mode.Brief
+        assert st.ui.status == "Daily brief ready"
+        assert st.ui.status_tone == Tone.Success
+
+        std.sync.Sink.release(move inbox_tx)
+        std.sync.Sink.release(move db_tx)
+        std.sync.Sink.release(move fetch_tx)
+        std.sync.Sink.release(move ai_tx)
+        std.sync.Channel.release(move inbox)
+        std.sync.Channel.release(move db_ch)
+        std.sync.Channel.release(move fetch_ch)
+        std.sync.Channel.release(move ai_ch)
+    }
+}
+
+test "desktop_source_and_topic_filters_narrow_visible_and_clear" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        let items = Vec.new<ItemView>()
+        let t1 = Vec.new<str>()
+        t1.push("ai".clone())
+        t1.push("coding".clone())
+        let t2 = Vec.new<str>()
+        t2.push("coding".clone())
+        t2.push("web".clone())
+        let t3 = Vec.new<str>()
+        t3.push("ai".clone())
+        let t4 = Vec.new<str>()
+        t4.push("open-source".clone())
+        items.push(d_topic_item(1, "AI coding on HN", "hackernews", t1))
+        items.push(d_topic_item(2, "Rust web notes", "devto", t2))
+        items.push(d_topic_item(3, "AI repo release", "github", t3))
+        items.push(d_topic_item(4, "Feed story", "rss:lobsters", t4))
+        let st = DState {}
+        st.ui.items = items
+        st.ui.providers = d_pv()
+        st.ui.provider_ix = 0
+        st.ui.now = 1700000300
+        rebuild_visible(mut st.ui)
+        assert st.ui.visible.len() == 4
+
+        let db_ch = std.sync.Channel.new<DbCmd>(8)
+        let fetch_ch = std.sync.Channel.new<FetchCmd>(8)
+        let ai_ch = std.sync.Channel.new<AiCmd>(8)
+        let inbox = std.sync.Channel.new<Msg>(8)
+        let inbox_tx = inbox.sink()
+        let db_tx = db_ch.sink()
+        let fetch_tx = fetch_ch.sink()
+        let ai_tx = ai_ch.sink()
+        let cmds = ui.Cmds.new<DMsg>()
+
+        desktop_update(mut st, DMsg.FilterSource { source: "devto".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.source_filter == "devto"
+        assert st.ui.visible.len() == 1 && st.ui.visible[0] == 2u64
+        assert st.ui.selected_id == .Some(2u64)
+        assert st.ui.selected_ix == 0u64
+
+        desktop_update(mut st, DMsg.FilterTopic { topic: "coding".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.visible.len() == 1 && st.ui.visible[0] == 2u64
+        desktop_update(mut st, DMsg.FilterTopic { topic: "ai".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.visible.len() == 0
+        assert st.ui.selected_id == .None
+        assert st.ui.selected_ix == 0u64
+
+        desktop_update(mut st, DMsg.ClearFilters, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.source_filter.is_empty()
+        assert st.topic_filter.is_empty()
+        assert st.ui.visible.len() == 4
+        assert st.ui.selected_id == .Some(1u64)
+
+        desktop_update(mut st, DMsg.FilterSource { source: "github".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        desktop_update(mut st, DMsg.FilterTopic { topic: "ai".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.visible.len() == 1 && st.ui.visible[0] == 3u64
+        desktop_update(mut st, DMsg.SearchChanged { text: "repo".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.query == "repo"
+        assert st.ui.visible.len() == 1 && st.ui.visible[0] == 3u64
+
+        desktop_update(mut st, DMsg.ClearFilters, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.query == "repo"
+        assert st.ui.visible.len() == 1 && st.ui.visible[0] == 3u64
+        desktop_update(mut st, DMsg.SearchChanged { text: "".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.visible.len() == 4
+
+        // Filters also re-apply after fresh items arrive through Poll.
+        desktop_update(mut st, DMsg.FilterSource { source: "github".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        let refreshed = Vec.new<ItemView>()
+        let r1 = Vec.new<str>()
+        r1.push("ai".clone())
+        let r2 = Vec.new<str>()
+        r2.push("coding".clone())
+        refreshed.push(d_topic_item(1, "AI coding on HN", "hackernews", r1))
+        refreshed.push(d_topic_item(2, "Rust web notes", "devto", r2))
+        refreshed.push(d_topic_item(3, "AI repo release", "github", r1))
+        let _ = inbox_tx.try_send(Msg.Items { items: refreshed })
+        desktop_update(mut st, DMsg.Poll, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.source_filter == "github"
+        assert st.ui.visible.len() == 1 && st.ui.visible[0] == 3u64
+        assert st.ui.selected_id == .Some(3u64)
+
+        std.sync.Sink.release(move inbox_tx)
+        std.sync.Sink.release(move db_tx)
+        std.sync.Sink.release(move fetch_tx)
+        std.sync.Sink.release(move ai_tx)
+        std.sync.Channel.release(move inbox)
+        std.sync.Channel.release(move db_ch)
+        std.sync.Channel.release(move fetch_ch)
+        std.sync.Channel.release(move ai_ch)
+    }
+}
+
+test "desktop_toggle_source_persists_emits_update_and_refresh" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("/cfg")?
+        std.sys.Fs.write_atomic("/cfg/config.toml", DEFAULT_CONFIG)?
+        let st = DState {}
+        st.ui.config_path = "/cfg/config.toml".clone()
+        st.ui.now = 1700000300
+        let db_ch = std.sync.Channel.new<DbCmd>(8)
+        let fetch_ch = std.sync.Channel.new<FetchCmd>(8)
+        let ai_ch = std.sync.Channel.new<AiCmd>(8)
+        let inbox = std.sync.Channel.new<Msg>(8)
+        let db_tx = db_ch.sink()
+        let fetch_tx = fetch_ch.sink()
+        let ai_tx = ai_ch.sink()
+        let cmds = ui.Cmds.new<DMsg>()
+
+        desktop_update(mut st, DMsg.ToggleSource { source_id: "devto".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert !st.cfg.devto
+        assert st.cfg.hackernews
+        assert st.source_notice_ok
+        assert !st.source_notice.is_empty()
+        assert st.ui.refresh_running
+        assert st.ui.status_tone == Tone.Info
+        match fetch_ch.try_recv() {
+            .Ok(.UpdateConfig { cfg }) => {
+                assert !cfg.devto
+                assert cfg.hackernews
+            },
+            _ => assert false,
+        }
+        match fetch_ch.try_recv() {
+            .Ok(.Refresh) => (),
+            _ => assert false,
+        }
+
+        desktop_update(mut st, DMsg.ToggleSource { source_id: "mastodon".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert !st.source_notice_ok
+        assert st.ui.status_tone == Tone.Error
+        match fetch_ch.try_recv() {
+            .Err(.Empty) => (),
+            _ => assert false,
+        }
+
+        std.sync.Sink.release(move db_tx)
+        std.sync.Sink.release(move fetch_tx)
+        std.sync.Sink.release(move ai_tx)
+        std.sync.Channel.release(move inbox)
+        std.sync.Channel.release(move db_ch)
+        std.sync.Channel.release(move fetch_ch)
+        std.sync.Channel.release(move ai_ch)
+
+        let saved_text = std.sys.Fs.read_text("/cfg/config.toml")?
+        assert saved_text.contains("Optional RSS bridge feeds")
+        let saved = try { parse_config(saved_text)? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+        assert !saved.devto
+        assert saved.hackernews
+        assert saved.rss
+    }
+}
+
+test "desktop_add_feed_persists_emits_update_and_rejects_invalid" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("/cfg")?
+        let base = "[vault]\nroot = \"/v\"\nnotes_dir = \"news\"\n# keep this comment\n[sources]\nrss = false\n"
+        std.sys.Fs.write_atomic("/cfg/config.toml", base)?
+        let st = DState {}
+        st.ui.config_path = "/cfg/config.toml".clone()
+        st.ui.now = 1700000300
+        st.cfg.rss = false
+        let db_ch = std.sync.Channel.new<DbCmd>(8)
+        let fetch_ch = std.sync.Channel.new<FetchCmd>(8)
+        let ai_ch = std.sync.Channel.new<AiCmd>(8)
+        let inbox = std.sync.Channel.new<Msg>(8)
+        let db_tx = db_ch.sink()
+        let fetch_tx = fetch_ch.sink()
+        let ai_tx = ai_ch.sink()
+        let cmds = ui.Cmds.new<DMsg>()
+
+        desktop_update(mut st, DMsg.AddFeedName { text: "Bad".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        desktop_update(mut st, DMsg.AddFeedUrl { text: "ftp://example.com/feed.xml".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        desktop_update(mut st, DMsg.AddFeed, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert !st.source_notice_ok
+        assert !st.source_notice.is_empty()
+        assert st.ui.status_tone == Tone.Error
+        assert st.cfg.rss_feeds.len() == 0u64
+        assert !st.cfg.rss
+        assert st.add_feed_name == "Bad"
+        assert st.add_feed_url == "ftp://example.com/feed.xml"
+        match fetch_ch.try_recv() {
+            .Err(.Empty) => (),
+            _ => assert false,
+        }
+
+        desktop_update(mut st, DMsg.AddFeedName { text: "".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        desktop_update(mut st, DMsg.AddFeedUrl { text: "https://www.example.com/feed.xml".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        desktop_update(mut st, DMsg.AddFeed, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.source_notice_ok
+        assert st.source_notice.contains("example.com")
+        assert st.cfg.rss
+        assert st.cfg.rss_feeds.len() == 1u64
+        assert st.cfg.rss_feeds[0].name == "example.com"
+        assert st.cfg.rss_feeds[0].url == "https://www.example.com/feed.xml"
+        assert st.add_feed_name.is_empty()
+        assert st.add_feed_url.is_empty()
+        assert st.ui.refresh_running
+        match fetch_ch.try_recv() {
+            .Ok(.UpdateConfig { cfg }) => {
+                assert cfg.rss
+                assert cfg.rss_feeds.len() == 1u64
+                assert cfg.rss_feeds[0].name == "example.com"
+            },
+            _ => assert false,
+        }
+        match fetch_ch.try_recv() {
+            .Ok(.Refresh) => (),
+            _ => assert false,
+        }
+
+        std.sync.Sink.release(move db_tx)
+        std.sync.Sink.release(move fetch_tx)
+        std.sync.Sink.release(move ai_tx)
+        std.sync.Channel.release(move inbox)
+        std.sync.Channel.release(move db_ch)
+        std.sync.Channel.release(move fetch_ch)
+        std.sync.Channel.release(move ai_ch)
+
+        let text = std.sys.Fs.read_text("/cfg/config.toml")?
+        assert text.contains("# keep this comment")
+        let saved = try { parse_config(text)? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+        assert saved.rss
+        assert saved.rss_feeds.len() == 1u64
+        assert saved.rss_feeds[0].name == "example.com"
+        assert saved.rss_feeds[0].url == "https://www.example.com/feed.xml"
+    }
+}
+
+
+test "desktop_suggested_feeds_catalog_has_eight_verified_feeds" {
+    let presets = suggested_feeds()
+    assert presets.len() == 8u64
+    let ids = ["simonwillison", "huggingface-blog", "techmeme", "arstechnica", "theverge", "techcrunch", "tldr-ai", "latentspace"]
+    let urls = [
+        "https://simonwillison.net/atom/everything/",
+        "https://huggingface.co/blog/feed.xml",
+        "https://www.techmeme.com/feed.xml",
+        "https://feeds.arstechnica.com/arstechnica/index",
+        "https://www.theverge.com/rss/index.xml",
+        "https://techcrunch.com/feed/",
+        "https://tldr.tech/api/rss/ai",
+        "https://www.latent.space/feed",
+    ]
+    for i in 0..presets.len() {
+        assert presets[i].id == ids[i]
+        assert presets[i].url == urls[i]
+        assert !presets[i].name.is_empty()
+        assert !presets[i].note.is_empty()
+        match find_suggested_feed(presets[i].id.clone()) {
+            .Some(p) => assert p.name == presets[i].name,
+            .None => assert false,
+        }
+    }
+    match find_suggested_feed("missing".clone()) {
+        .None => (),
+        .Some(_) => assert false,
+    }
+}
+
+test "desktop_add_suggested_feed_persists_emits_update_and_is_duplicate_safe" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("/cfg")?
+        let base = "[vault]\nroot = \"/v\"\nnotes_dir = \"news\"\n# keep this comment\n[sources]\nrss = false\n"
+        std.sys.Fs.write_atomic("/cfg/config.toml", base)?
+        let st = DState {}
+        st.ui.config_path = "/cfg/config.toml".clone()
+        st.ui.now = 1700000300
+        st.cfg.rss = false
+        // Pre-existing feed with different case/whitespace still counts as the same URL.
+        st.cfg.rss_feeds.push(RssFeed { name: "Techmeme".clone(), url: "  HTTPS://WWW.TECHMEME.COM/FEED.XML  ".clone() })
+        let db_ch = std.sync.Channel.new<DbCmd>(8)
+        let fetch_ch = std.sync.Channel.new<FetchCmd>(8)
+        let ai_ch = std.sync.Channel.new<AiCmd>(8)
+        let inbox = std.sync.Channel.new<Msg>(8)
+        let db_tx = db_ch.sink()
+        let fetch_tx = fetch_ch.sink()
+        let ai_tx = ai_ch.sink()
+        let cmds = ui.Cmds.new<DMsg>()
+
+        desktop_update(mut st, DMsg.AddSuggestedFeed { id: "techmeme".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.source_notice_ok
+        assert st.source_notice == "Already added: Techmeme"
+        assert st.cfg.rss_feeds.len() == 1u64
+        assert !st.cfg.rss
+        assert !st.ui.refresh_running
+        assert st.ui.status_tone == Tone.Info
+        match fetch_ch.try_recv() {
+            .Err(.Empty) => (),
+            _ => assert false,
+        }
+
+        desktop_update(mut st, DMsg.AddSuggestedFeed { id: "simonwillison".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.source_notice_ok
+        assert st.source_notice.contains("Simon Willison")
+        assert st.source_notice.contains("refreshing")
+        assert st.cfg.rss
+        assert st.cfg.rss_feeds.len() == 2u64
+        assert st.cfg.rss_feeds[1].name == "Simon Willison"
+        assert st.cfg.rss_feeds[1].url == "https://simonwillison.net/atom/everything/"
+        assert st.ui.refresh_running
+        assert st.ui.status_tone == Tone.Info
+        match fetch_ch.try_recv() {
+            .Ok(.UpdateConfig { cfg }) => {
+                assert cfg.rss
+                assert cfg.rss_feeds.len() == 2u64
+                assert cfg.rss_feeds[1].name == "Simon Willison"
+                assert cfg.rss_feeds[1].url == "https://simonwillison.net/atom/everything/"
+            },
+            _ => assert false,
+        }
+        match fetch_ch.try_recv() {
+            .Ok(.Refresh) => (),
+            _ => assert false,
+        }
+
+        // Adding the same preset again is a no-op beyond the notice.
+        st.ui.refresh_running = false
+        desktop_update(mut st, DMsg.AddSuggestedFeed { id: "simonwillison".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.source_notice_ok
+        assert st.source_notice == "Already added: Simon Willison"
+        assert st.cfg.rss_feeds.len() == 2u64
+        assert !st.ui.refresh_running
+        match fetch_ch.try_recv() {
+            .Err(.Empty) => (),
+            _ => assert false,
+        }
+
+        std.sync.Sink.release(move db_tx)
+        std.sync.Sink.release(move fetch_tx)
+        std.sync.Sink.release(move ai_tx)
+        std.sync.Channel.release(move inbox)
+        std.sync.Channel.release(move db_ch)
+        std.sync.Channel.release(move fetch_ch)
+        std.sync.Channel.release(move ai_ch)
+
+        let text = std.sys.Fs.read_text("/cfg/config.toml")?
+        assert text.contains("# keep this comment")
+        assert !text.contains("Techmeme")
+        let saved = try { parse_config(text)? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+        assert saved.rss
+        assert saved.rss_feeds.len() == 1u64
+        assert saved.rss_feeds[0].name == "Simon Willison"
+        assert saved.rss_feeds[0].url == "https://simonwillison.net/atom/everything/"
+    }
+}
+
+test "desktop_add_suggested_feed_unknown_id_does_not_modify_config" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("/cfg")?
+        let base = "[vault]\nroot = \"/v\"\nnotes_dir = \"news\"\n[sources]\nrss = false\n"
+        std.sys.Fs.write_atomic("/cfg/config.toml", base)?
+        let st = DState {}
+        st.ui.config_path = "/cfg/config.toml".clone()
+        st.ui.now = 1700000300
+        st.cfg.rss = false
+        let db_ch = std.sync.Channel.new<DbCmd>(8)
+        let fetch_ch = std.sync.Channel.new<FetchCmd>(8)
+        let ai_ch = std.sync.Channel.new<AiCmd>(8)
+        let inbox = std.sync.Channel.new<Msg>(8)
+        let db_tx = db_ch.sink()
+        let fetch_tx = fetch_ch.sink()
+        let ai_tx = ai_ch.sink()
+        let cmds = ui.Cmds.new<DMsg>()
+
+        desktop_update(mut st, DMsg.AddSuggestedFeed { id: "not-a-feed".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert !st.source_notice_ok
+        assert st.source_notice.contains("Unknown suggested feed")
+        assert st.ui.status_tone == Tone.Error
+        assert st.cfg.rss_feeds.len() == 0u64
+        assert !st.cfg.rss
+        assert !st.ui.refresh_running
+        match fetch_ch.try_recv() {
+            .Err(.Empty) => (),
+            _ => assert false,
+        }
+
+        std.sync.Sink.release(move db_tx)
+        std.sync.Sink.release(move fetch_tx)
+        std.sync.Sink.release(move ai_tx)
+        std.sync.Channel.release(move inbox)
+        std.sync.Channel.release(move db_ch)
+        std.sync.Channel.release(move fetch_ch)
+        std.sync.Channel.release(move ai_ch)
+
+        let text = std.sys.Fs.read_text("/cfg/config.toml")?
+        assert text == base
+    }
+}
+
+test "desktop_add_suggested_feed_persist_error_leaves_state_unchanged" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        // No config file exists, so persist_add_rss_feed fails to read it.
+        let st = DState {}
+        st.ui.config_path = "/missing/config.toml".clone()
+        st.ui.now = 1700000300
+        st.cfg.rss = false
+        let db_ch = std.sync.Channel.new<DbCmd>(8)
+        let fetch_ch = std.sync.Channel.new<FetchCmd>(8)
+        let ai_ch = std.sync.Channel.new<AiCmd>(8)
+        let inbox = std.sync.Channel.new<Msg>(8)
+        let db_tx = db_ch.sink()
+        let fetch_tx = fetch_ch.sink()
+        let ai_tx = ai_ch.sink()
+        let cmds = ui.Cmds.new<DMsg>()
+
+        desktop_update(mut st, DMsg.AddSuggestedFeed { id: "latentspace".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert !st.source_notice_ok
+        assert !st.source_notice.is_empty()
+        assert st.ui.status_tone == Tone.Error
+        assert st.cfg.rss_feeds.len() == 0u64
+        assert !st.cfg.rss
+        assert !st.ui.refresh_running
+        match fetch_ch.try_recv() {
+            .Err(.Empty) => (),
+            _ => assert false,
+        }
+
+        std.sync.Sink.release(move db_tx)
+        std.sync.Sink.release(move fetch_tx)
+        std.sync.Sink.release(move ai_tx)
+        std.sync.Channel.release(move inbox)
+        std.sync.Channel.release(move db_ch)
+        std.sync.Channel.release(move fetch_ch)
+        std.sync.Channel.release(move ai_ch)
+    }
+}
+
+test "desktop_dstate_init_reads_config_theme" {
+    provide { std.sys.Clock.Fixed, std.sys.Process.Test, std.sys.MemFs, std.sys.Env.Test } {
+        let cfg = Config.defaults()
+        cfg.theme = "nord".clone()
+        let paths = Paths { config_path: "/cfg/config.toml".clone() }
+        let st = dstate_init(paths, cfg, provider_infos([false, false, false, false]), "claude")
+        assert st.theme == "nord"
+        assert st.cfg.theme == "nord"
+        assert st.modal == DeskModal.None
+    }
+}
+
+test "desktop_theme_set_persists_resets_blood_mode_and_rejects_unknown" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("/cfg")?
+        std.sys.Fs.write_atomic("/cfg/config.toml", DEFAULT_CONFIG)?
+        let st = DState {}
+        st.ui.config_path = "/cfg/config.toml".clone()
+        st.ui.now = 1700000300
+        let db_ch = std.sync.Channel.new<DbCmd>(4)
+        let fetch_ch = std.sync.Channel.new<FetchCmd>(4)
+        let ai_ch = std.sync.Channel.new<AiCmd>(4)
+        let inbox = std.sync.Channel.new<Msg>(4)
+        let db_tx = db_ch.sink()
+        let fetch_tx = fetch_ch.sink()
+        let ai_tx = ai_ch.sink()
+        let cmds = ui.Cmds.new<DMsg>()
+
+        desktop_update(mut st, DMsg.EggTrigger, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.blood_mode && st.modal == DeskModal.Egg
+        desktop_update(mut st, DMsg.OpenThemes, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.modal == DeskModal.Themes
+        assert st.blood_mode
+        assert st.theme == "default"
+
+        desktop_update(mut st, DMsg.ThemeSet { theme: "tokyo-night".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.theme == "tokyo-night"
+        assert st.cfg.theme == "tokyo-night"
+        assert !st.blood_mode
+        assert st.modal == DeskModal.Themes
+        assert st.ui.status == "Theme: Tokyo Night"
+        assert st.ui.status_tone == Tone.Info
+        let text = try { std.sys.Fs.read_text("/cfg/config.toml")? } catch { _ => "".clone() }
+
+        desktop_update(mut st, DMsg.ThemeSet { theme: "neon".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.theme == "tokyo-night"
+        assert st.cfg.theme == "tokyo-night"
+        assert st.ui.status_tone == Tone.Error
+        assert st.ui.status.contains("Unknown theme")
+        let after_bad = try { std.sys.Fs.read_text("/cfg/config.toml")? } catch { _ => "".clone() }
+
+        desktop_update(mut st, DMsg.ThemeSet { theme: "blood".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.theme == "blood"
+        assert !st.blood_mode
+        assert st.ui.status == "Theme: Blood"
+        assert st.ui.status_tone == Tone.Info
+        let text2 = try { std.sys.Fs.read_text("/cfg/config.toml")? } catch { _ => "".clone() }
+
+        desktop_update(mut st, DMsg.CloseModal, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.modal == DeskModal.None
+
+        std.sync.Sink.release(move db_tx)
+        std.sync.Sink.release(move fetch_tx)
+        std.sync.Sink.release(move ai_tx)
+        std.sync.Channel.release(move inbox)
+        std.sync.Channel.release(move db_ch)
+        std.sync.Channel.release(move fetch_ch)
+        std.sync.Channel.release(move ai_ch)
+
+        assert text.contains("Optional RSS bridge feeds")
+        assert text.contains("GITHUB_TOKEN")
+        assert after_bad == text
+        let saved = match parse_config(text) {
+            .Ok(c) => c,
+            .Err(e) => fail ConfigError { message: e.message },
+        }
+        assert saved.theme == "tokyo-night"
+        assert saved.hackernews
+        let saved2 = match parse_config(text2) {
+            .Ok(c) => c,
+            .Err(e) => fail ConfigError { message: e.message },
+        }
+        assert saved2.theme == "blood"
+    }
+}
+
+test "desktop_native_image_reply_updates_reader_and_ignores_stale" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        let items = Vec.new<ItemView>()
+        items.push(d_item(1, "Image story", "hackernews", false, false))
+        items.push(d_item(2, "Other story", "hackernews", false, false))
+        let st = DState {}
+        st.ui.items = items
+        st.ui.mode = Mode.Reader
+        st.ui.reader_item = .Some(1u64)
+        st.native_image_loading = true
+
+        let db_ch = std.sync.Channel.new<DbCmd>(4)
+        let fetch_ch = std.sync.Channel.new<FetchCmd>(4)
+        let ai_ch = std.sync.Channel.new<AiCmd>(4)
+        let inbox = std.sync.Channel.new<Msg>(8)
+        let inbox_tx = inbox.sink()
+        let db_tx = db_ch.sink()
+        let fetch_tx = fetch_ch.sink()
+        let ai_tx = ai_ch.sink()
+        let cmds = ui.Cmds.new<DMsg>()
+
+        let px = Vec.with_capacity<u8>(8)
+        for i in 0..8 { px.push(9u8) }
+        let img = NativeImage { w: 2u32, h: 1u32, pixels: px }
+        let _ = inbox_tx.try_send(Msg.NativeImage { id: 1u64, url: "https://example.com/chart.png".clone(), image: img.clone(), error: .None })
+        desktop_update(mut st, DMsg.Poll, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert !st.native_image_loading
+        assert st.native_image_upload_pending
+        assert st.native_image.w == 2u32 && st.native_image.h == 1u32
+        assert st.native_image.pixels.len() == 8
+        assert st.native_image_error.is_empty()
+
+        // A reply for another item is stale and must not replace the reader image.
+        let _ = inbox_tx.try_send(Msg.NativeImage { id: 2u64, url: "".clone(), image: NativeImage {}, error: .Some("late".clone()) })
+        desktop_update(mut st, DMsg.Poll, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.native_image_upload_pending
+        assert st.native_image.w == 2u32
+        assert st.native_image_error.is_empty()
+
+        // Error clears the image and surfaces the message.
+        let _ = inbox_tx.try_send(Msg.NativeImage { id: 1u64, url: "https://example.com/chart.png".clone(), image: NativeImage {}, error: .Some("HTTP 404".clone()) })
+        desktop_update(mut st, DMsg.Poll, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert !st.native_image_loading
+        assert !st.native_image_upload_pending
+        assert st.native_image.w == 0u32
+        assert st.native_image_error == "HTTP 404"
+
+        std.sync.Sink.release(move inbox_tx)
+        std.sync.Sink.release(move db_tx)
+        std.sync.Sink.release(move fetch_tx)
+        std.sync.Sink.release(move ai_tx)
+        std.sync.Channel.release(move inbox)
+        std.sync.Channel.release(move db_ch)
+        std.sync.Channel.release(move fetch_ch)
+        std.sync.Channel.release(move ai_ch)
+    }
+}
+
+test "desktop_x_toggle_persists_and_ai_is_opt_in" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("/cfg")?
+        std.sys.Fs.write_atomic("/cfg/config.toml", DEFAULT_CONFIG)?
+        let items = Vec.new<ItemView>()
+        items.push(d_item(1, "X post about AI", "x:simonw", false, false))
+        items.push(d_item(2, "Plain story", "hackernews", false, false))
+        let st = DState {}
+        st.ui.items = items
+        st.ui.providers = d_pv()
+        st.ui.provider_ix = 2u64
+        st.ui.config_path = "/cfg/config.toml".clone()
+        st.ui.now = 1700000300
+        st.ui.selected_id = .Some(1u64)
+        st.ui.selected_ix = 0u64
+        rebuild_visible(mut st.ui)
+
+        let db_ch = std.sync.Channel.new<DbCmd>(8)
+        let fetch_ch = std.sync.Channel.new<FetchCmd>(8)
+        let ai_ch = std.sync.Channel.new<AiCmd>(8)
+        let inbox = std.sync.Channel.new<Msg>(8)
+        let db_tx = db_ch.sink()
+        let fetch_tx = fetch_ch.sink()
+        let ai_tx = ai_ch.sink()
+        let cmds = ui.Cmds.new<DMsg>()
+
+        // X is opt-in and toggling it persists sources.x and refreshes the worker.
+        assert !st.cfg.x.enabled
+        desktop_update(mut st, DMsg.ToggleSource { source_id: "x".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.cfg.x.enabled
+        assert st.source_notice_ok
+        match fetch_ch.try_recv() {
+            .Ok(.UpdateConfig { cfg }) => assert cfg.x.enabled,
+            _ => assert false,
+        }
+        match fetch_ch.try_recv() {
+            .Ok(.Refresh) => (),
+            _ => assert false,
+        }
+        desktop_update(mut st, DMsg.XCompliance, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.status.contains("Checking X compliance")
+        match fetch_ch.try_recv() {
+            .Ok(.XCompliance) => (),
+            _ => assert false,
+        }
+
+        // AI summaries for X posts are refused until [x] allow_ai = true.
+        desktop_update(mut st, DMsg.Summarize { regenerate: false }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert !st.ui.ai_running
+        assert st.ui.status.contains("allow_ai")
+        match ai_ch.try_recv() {
+            .Err(.Empty) => (),
+            _ => assert false,
+        }
+
+        st.cfg.x.allow_ai = true
+        desktop_update(mut st, DMsg.Summarize { regenerate: true }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.ai_running
+        match ai_ch.try_recv() {
+            .Ok(.Summary { id, provider, .. }) => {
+                assert id == 1u64
+                assert provider == "opencode"
+            },
+            _ => assert false,
+        }
+
+        // Briefs skip X posts by default and include only non-X ids.
+        st.ui.ai_running = false
+        st.cfg.x.allow_ai = false
+        st.ui.mode = Mode.Brief
+        desktop_update(mut st, DMsg.Brief, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        match ai_ch.try_recv() {
+            .Ok(.Brief { ids, .. }) => {
+                assert !ids.contains(1u64)
+                assert ids.contains(2u64)
+            },
+            _ => assert false,
+        }
+
+        // A feed with only X posts cannot generate a brief without opt-in.
+        st.ui.ai_running = false
+        let xonly = Vec.new<ItemView>()
+        xonly.push(d_item(1, "X post about AI", "x:simonw", false, false))
+        st.ui.items = xonly
+        rebuild_visible(mut st.ui)
+        desktop_update(mut st, DMsg.Brief, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.status.contains("No non-X stories")
+        assert !st.ui.ai_running
+        match ai_ch.try_recv() {
+            .Err(.Empty) => (),
+            _ => assert false,
+        }
+
+        std.sync.Sink.release(move db_tx)
+        std.sync.Sink.release(move fetch_tx)
+        std.sync.Sink.release(move ai_tx)
+        std.sync.Channel.release(move inbox)
+        std.sync.Channel.release(move db_ch)
+        std.sync.Channel.release(move fetch_ch)
+        std.sync.Channel.release(move ai_ch)
+
+        let text = std.sys.Fs.read_text("/cfg/config.toml")?
+        let saved = try { parse_config(text)? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+        assert saved.x.enabled
+    }
+}
+
+test "desktop_token_manager_saves_clears_and_updates_worker" {
+    provide { std.sys.Clock.Fixed, std.sys.SystemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        let tmp = std.r#test.TempDir.with_prefix("bn-tokens")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let secrets_path = "${tmp.path()}/secrets/credentials.toml"
+        let st = DState {}
+        st.secrets_path = secrets_path.clone()
+        st.ui.providers = d_pv()
+        st.ui.provider_ix = 0
+        st.ui.now = 1700000300
+
+        let db_ch = std.sync.Channel.new<DbCmd>(8)
+        let fetch_ch = std.sync.Channel.new<FetchCmd>(8)
+        let ai_ch = std.sync.Channel.new<AiCmd>(8)
+        let inbox = std.sync.Channel.new<Msg>(8)
+        let db_tx = db_ch.sink()
+        let fetch_tx = fetch_ch.sink()
+        let ai_tx = ai_ch.sink()
+        let cmds = ui.Cmds.new<DMsg>()
+
+        // Opening the manager loads status flags for all five keys; no values are shown.
+        desktop_update(mut st, DMsg.OpenTokens, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.modal == DeskModal.Tokens
+        assert st.token_env.len() == 5u64 && st.token_file.len() == 5u64
+        assert !st.token_file[0]
+
+        // Save persists to the private file, clears the input, updates the fetch worker.
+        desktop_update(mut st, DMsg.TokenEditStart { name: "X_BEARER_TOKEN".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.token_edit_key == "X_BEARER_TOKEN"
+        desktop_update(mut st, DMsg.TokenInput { text: "  super-secret-token  ".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        desktop_update(mut st, DMsg.TokenSave, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.token_edit_key.is_empty()
+        assert st.token_input.is_empty()
+        assert st.token_file[0]
+        assert st.token_notice_ok
+        assert st.token_notice.contains("X_BEARER_TOKEN")
+        assert !st.token_notice.contains("super-secret-token")
+        match fetch_ch.try_recv() {
+            .Ok(.UpdateSecrets { secrets }) => assert secrets.x_bearer_token == "super-secret-token",
+            _ => assert false,
+        }
+        let written = try { std.sys.Fs.read_text(secrets_path.clone())? } catch { _ => "".clone() }
+        assert written.contains("super-secret-token")
+        let stat_mode = try { let st = std.sys.Fs.stat(secrets_path.clone())?; st.mode & 0o077u16 } catch { _ => 1u16 }
+        assert stat_mode == 0u16
+
+        // Empty and malformed values are rejected without leaking the typed value.
+        desktop_update(mut st, DMsg.TokenEditStart { name: "GITHUB_TOKEN".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        desktop_update(mut st, DMsg.TokenInput { text: "".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        desktop_update(mut st, DMsg.TokenSave, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.token_edit_key == "GITHUB_TOKEN"
+        assert !st.token_notice_ok
+        assert !st.token_file[1]
+        desktop_update(mut st, DMsg.TokenInput { text: "bad value".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        desktop_update(mut st, DMsg.TokenSave, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert !st.token_notice_ok
+        assert st.token_notice.contains("GITHUB_TOKEN")
+        assert !st.token_notice.contains("bad value")
+        desktop_update(mut st, DMsg.TokenCancel, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.token_edit_key.is_empty()
+
+        // An env var is reported separately and still overrides a saved file value.
+        std.sys.Env.Test.set("GITHUB_TOKEN", "env-gh-token")
+        desktop_update(mut st, DMsg.OpenTokens, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.token_env[1]
+        assert !st.token_file[1]
+
+        // Unknown keys are refused.
+        desktop_update(mut st, DMsg.TokenEditStart { name: "NOT_A_KEY".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.token_edit_key.is_empty()
+        assert !st.token_notice_ok
+
+        // Clear removes the file value and pushes a fresh secrets snapshot to the worker.
+        desktop_update(mut st, DMsg.TokenClear { name: "X_BEARER_TOKEN".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert !st.token_file[0]
+        assert st.token_notice_ok
+        assert !secret_file_present(secrets_path.clone(), "X_BEARER_TOKEN".clone())
+        match fetch_ch.try_recv() {
+            .Ok(.UpdateSecrets { secrets }) => assert secrets.x_bearer_token.is_empty(),
+            _ => assert false,
+        }
+
+        std.sync.Sink.release(move db_tx)
+        std.sync.Sink.release(move fetch_tx)
+        std.sync.Sink.release(move ai_tx)
+        std.sync.Channel.release(move inbox)
+        std.sync.Channel.release(move db_ch)
+        std.sync.Channel.release(move fetch_ch)
+        std.sync.Channel.release(move ai_ch)
+    }
+}
+
+test "desktop_keyboard_pane_focus_navigation_and_scrolling" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        let body = "## Intro\n\n".clone()
+        for i in 0..40u64 {
+            body = "${body}Paragraph ${i} with enough words to make a readable article line that wraps across the reader column.\n\n"
+        }
+        let items = Vec.with_capacity<ItemView>(8u64)
+        for i in 1..9u64 {
+            let src = if i % 2u64 == 0u64 { "devto".clone() } else { "hackernews".clone() }
+            let iv = d_item(i, "Story ${i}", src, false, false)
+            iv.item.content_text = body.clone()
+            items.push(iv)
+        }
+        items[0].item.read = true
+        items[1].item.starred = true
+        let st = DState {}
+        st.ui.items = items
+        st.ui.providers = d_pv()
+        st.ui.provider_ix = 0
+        st.ui.now = 1700000300
+        rebuild_visible(mut st.ui)
+        assert st.ui.visible.len() == 8u64
+        assert st.pane == DeskPane.Feed
+
+        let db_ch = std.sync.Channel.new<DbCmd>(32)
+        let fetch_ch = std.sync.Channel.new<FetchCmd>(32)
+        let ai_ch = std.sync.Channel.new<AiCmd>(8)
+        let inbox = std.sync.Channel.new<Msg>(8)
+        let db_tx = db_ch.sink()
+        let fetch_tx = fetch_ch.sink()
+        let ai_tx = ai_ch.sink()
+        let cmds = ui.Cmds.new<DMsg>()
+
+        // Sidebar focus: arrows/j/k move, Enter activates library tabs, sources and topics.
+        desktop_update(mut st, DMsg.FocusPane { pane: DeskPane.Sidebar }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.pane == DeskPane.Sidebar
+        assert st.sidebar_sel == 0u64
+        desktop_update(mut st, DMsg.PaneMove { delta: 1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.sidebar_sel == 1u64
+        desktop_update(mut st, DMsg.PaneActivate, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.filter == Filter.Unread
+        assert st.ui.visible.len() == 7u64
+        desktop_update(mut st, DMsg.PaneJump { to: 1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        let actions = dui_sidebar_actions(st)
+        assert st.sidebar_sel == actions.len() - 1u64
+        desktop_update(mut st, DMsg.PaneJump { to: 0i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.sidebar_sel == 0u64
+        desktop_update(mut st, DMsg.Filter { f: Filter.All }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        st.sidebar_sel = 5u64 // first source (hackernews)
+        desktop_update(mut st, DMsg.PaneMove { delta: 1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.sidebar_sel == 6u64
+        desktop_update(mut st, DMsg.PaneMove { delta: -1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        desktop_update(mut st, DMsg.PaneActivate, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.source_filter == "hackernews"
+        assert st.ui.visible.len() == 4u64
+        desktop_update(mut st, DMsg.FilterSource { source: "".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.visible.len() == 8u64
+
+        // Feed focus: selection stays visible in the window that fills the pane height.
+        desktop_update(mut st, DMsg.FocusPane { pane: DeskPane.Feed }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.pane == DeskPane.Feed
+        desktop_update(mut st, DMsg.PaneJump { to: 0i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.selected_ix == 0u64 && st.feed_offset == 0u64
+        desktop_update(mut st, DMsg.PaneMove { delta: 6i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.selected_ix == 6u64
+        assert st.feed_offset == 2u64
+        desktop_update(mut st, DMsg.PaneJump { to: 1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.selected_ix == 7u64
+        assert st.feed_offset == 3u64
+        desktop_update(mut st, DMsg.WheelScroll { pane: DeskPane.Feed, delta: -1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.feed_offset == 2u64
+        desktop_update(mut st, DMsg.Poll, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.feed_offset == 2u64
+        desktop_update(mut st, DMsg.PaneJump { to: 0i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.feed_offset == 0u64
+
+        // Reader focus: 3 or Enter opens selected story and j/k scrolls blocks.
+        desktop_update(mut st, DMsg.FocusPane { pane: DeskPane.Reader }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.pane == DeskPane.Reader
+        assert st.ui.mode == Mode.Reader
+        assert st.ui.reader_item == .Some(1u64)
+        assert st.ui.reader_offset == 0u64
+        desktop_update(mut st, DMsg.PaneMove { delta: 1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.reader_offset == 1u64
+        desktop_update(mut st, DMsg.PaneMove { delta: -1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.reader_offset == 0u64
+        desktop_update(mut st, DMsg.PaneMove { delta: -1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.reader_offset == 0u64
+        desktop_update(mut st, DMsg.PanePage { dir: 1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.reader_offset > 0u64
+        let max_reader = dui_reader_scroll_max(st, 0u64)
+        assert max_reader > 0u64
+        desktop_update(mut st, DMsg.PaneJump { to: 1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.reader_offset == max_reader
+        desktop_update(mut st, DMsg.PaneJump { to: 0i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.reader_offset == 0u64
+        desktop_update(mut st, DMsg.WheelScroll { pane: DeskPane.Reader, delta: 1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.reader_offset == 1u64
+        desktop_update(mut st, DMsg.WheelScroll { pane: DeskPane.Reader, delta: -1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.reader_offset == 0u64
+
+        // Switching to Feed while Reader stays open: j/k moves feed selection, Enter opens it.
+        desktop_update(mut st, DMsg.FocusPane { pane: DeskPane.Feed }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.pane == DeskPane.Feed && st.ui.mode == Mode.Reader
+        st.ui.reader_offset = 3u64
+        st.ui.selected_ix = 1u64
+        st.ui.selected_id = .Some(st.ui.visible[1])
+        desktop_update(mut st, DMsg.PaneMove { delta: 1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.selected_ix == 2u64
+        assert st.ui.reader_item == .Some(1u64)
+        assert st.ui.reader_offset == 3u64
+        let open_id = st.ui.visible[2]
+        desktop_update(mut st, DMsg.PaneActivate, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.pane == DeskPane.Reader
+        assert st.ui.reader_item == .Some(open_id)
+        assert st.ui.reader_offset == 0u64
+
+        // Pane cycling clamps at Sidebar and Feed.
+        desktop_update(mut st, DMsg.PaneCycle { delta: -1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.pane == DeskPane.Feed
+        desktop_update(mut st, DMsg.PaneCycle { delta: -1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.pane == DeskPane.Sidebar
+        desktop_update(mut st, DMsg.PaneCycle { delta: -1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.pane == DeskPane.Sidebar
+
+        // Brief pane scrolling shares the Reader focus model.
+        st.pane = DeskPane.Reader
+        st.ui.mode = Mode.Brief
+        st.ui.brief_text = body.clone()
+        st.ui.brief_offset = 0u64
+        desktop_update(mut st, DMsg.PaneMove { delta: 1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.brief_offset == 1u64
+        let max_brief = dui_brief_scroll_max(st)
+        assert max_brief > 0u64
+        desktop_update(mut st, DMsg.PaneJump { to: 1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.brief_offset == max_brief
+        desktop_update(mut st, DMsg.PaneJump { to: 0i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.brief_offset == 0u64
+        desktop_update(mut st, DMsg.PanePage { dir: 1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.brief_offset > 0u64
+
+        // Repository browser and file view navigation.
+        let listing = Vec.with_capacity<RepoEntry>(20u64)
+        for i in 0..20u64 {
+            listing.push(RepoEntry { path: if i == 0u64 { "README.md".clone() } else { "src/file_${i}.rs".clone() }, kind: "blob".clone(), size: 10 })
+        }
+        st.ui.mode = Mode.RepoBrowse
+        st.ui.repo = RepoState { repo: "acme/widget".clone(), branch: "main".clone(), listing: listing.clone() }
+        st.pane = DeskPane.Reader
+        desktop_update(mut st, DMsg.PaneMove { delta: 1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.repo.sel == 1u64
+        desktop_update(mut st, DMsg.PaneMove { delta: 30i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.repo.sel == 19u64
+        assert st.ui.repo.offset == 8u64
+        desktop_update(mut st, DMsg.PaneJump { to: 0i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.repo.sel == 0u64 && st.ui.repo.offset == 0u64
+        desktop_update(mut st, DMsg.PanePage { dir: 1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.repo.sel == 12u64 && st.ui.repo.offset == 1u64
+        desktop_update(mut st, DMsg.PaneJump { to: 0i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        while true {
+            match fetch_ch.try_recv() {
+                .Ok(_) => continue,
+                _ => break,
+            }
+        }
+        desktop_update(mut st, DMsg.PaneActivate, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.mode == Mode.RepoFile
+        assert st.ui.repo.file_path == "README.md"
+        match fetch_ch.try_recv() {
+            .Ok(.LoadRepoFile { repo, path, .. }) => {
+                assert repo == "acme/widget"
+                assert path == "README.md"
+            },
+            _ => assert false,
+        }
+        let lines = Vec.with_capacity<str>(30u64)
+        for i in 0..30u64 { lines.push("line ${i}".clone()) }
+        st.ui.repo.file_lines = lines
+        st.ui.repo.file_offset = 0u64
+        desktop_update(mut st, DMsg.PaneMove { delta: 1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.repo.file_offset == 1u64
+        desktop_update(mut st, DMsg.PaneJump { to: 1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.repo.file_offset == 8u64
+        desktop_update(mut st, DMsg.PaneJump { to: 0i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.repo.file_offset == 0u64
+
+        // Reader focus with nothing selected does not change mode.
+        let empty = DState {}
+        empty.ui.now = 1700000300
+        desktop_update(mut empty, DMsg.FocusPane { pane: DeskPane.Reader }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert empty.pane == DeskPane.Feed
+        assert empty.ui.mode == Mode.Feed
+
+        std.sync.Sink.release(move db_tx)
+        std.sync.Sink.release(move fetch_tx)
+        std.sync.Sink.release(move ai_tx)
+        std.sync.Channel.release(move inbox)
+        std.sync.Channel.release(move db_ch)
+        std.sync.Channel.release(move fetch_ch)
+        std.sync.Channel.release(move ai_ch)
+    }
+}
+
+test "desktop_keyboard_navigates_sources_and_themes_modals" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        std.sys.Fs.make_dir_all("/cfg")?
+        std.sys.Fs.write_atomic("/cfg/config.toml", DEFAULT_CONFIG)?
+        let st = DState {}
+        st.ui.config_path = "/cfg/config.toml".clone()
+        st.ui.providers = d_pv()
+        st.ui.provider_ix = 0
+        st.ui.now = 1700000300
+
+        let db_ch = std.sync.Channel.new<DbCmd>(8)
+        let fetch_ch = std.sync.Channel.new<FetchCmd>(32)
+        let ai_ch = std.sync.Channel.new<AiCmd>(8)
+        let inbox = std.sync.Channel.new<Msg>(8)
+        let db_tx = db_ch.sink()
+        let fetch_tx = fetch_ch.sink()
+        let ai_tx = ai_ch.sink()
+        let cmds = ui.Cmds.new<DMsg>()
+
+        // Sources modal: cursor walks built-ins and suggested presets; Enter toggles/adds.
+        st.modal = DeskModal.Sources
+        st.modal_sel = 0u64
+        st.modal_offset = 0u64
+        desktop_update(mut st, DMsg.ModalJump { to: 1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.modal_sel == dui_sources_modal_actions() - 1u64
+        assert st.modal_offset > 0u64
+        desktop_update(mut st, DMsg.ModalJump { to: 0i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.modal_sel == 0u64 && st.modal_offset == 0u64
+        // Move to X (index 5), toggle it on.
+        desktop_update(mut st, DMsg.ModalMove { delta: 5i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.modal_sel == 5u64
+        desktop_update(mut st, DMsg.ModalActivate, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.cfg.x.enabled
+        match fetch_ch.try_recv() {
+            .Ok(.UpdateConfig { cfg }) => assert cfg.x.enabled,
+            _ => assert false,
+        }
+        match fetch_ch.try_recv() {
+            .Ok(.Refresh) => (),
+            _ => assert false,
+        }
+        // Move to RSS (index 6), toggle it.
+        desktop_update(mut st, DMsg.ModalMove { delta: 1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.modal_sel == 6u64
+        let rss_before = st.cfg.rss
+        desktop_update(mut st, DMsg.ModalActivate, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.cfg.rss != rss_before
+        while true {
+            match fetch_ch.try_recv() {
+                .Ok(_) => continue,
+                _ => break,
+            }
+        }
+        // Move to the first suggested preset and add it.
+        desktop_update(mut st, DMsg.ModalMove { delta: 1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.modal_sel == 7u64
+        desktop_update(mut st, DMsg.ModalActivate, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.cfg.rss_feeds.len() == 1u64
+        while true {
+            match fetch_ch.try_recv() {
+                .Ok(_) => continue,
+                _ => break,
+            }
+        }
+
+        // Themes modal: j/k moves the focus cursor, Enter applies and persists a theme.
+        desktop_update(mut st, DMsg.CloseModal, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        desktop_update(mut st, DMsg.OpenThemes, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.modal == DeskModal.Themes
+        assert st.modal_sel == 0u64
+        desktop_update(mut st, DMsg.ModalJump { to: 1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.modal_sel == 8u64
+        assert st.modal_offset == 2u64
+        desktop_update(mut st, DMsg.ModalActivate, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.theme == "blood"
+        assert !st.blood_mode
+        let text = try { std.sys.Fs.read_text("/cfg/config.toml")? } catch { _ => "".clone() }
+        assert text.contains("theme = \"blood\"")
+        desktop_update(mut st, DMsg.ModalMove { delta: -1i64 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.modal_sel == 7u64
+        assert st.modal_offset == 2u64
+        desktop_update(mut st, DMsg.OpenThemes, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        // Reopening starts on the current theme (blood) and scrolls it into view.
+        assert st.modal_sel == 8u64
+        assert st.modal_offset == 2u64
+
+        std.sync.Sink.release(move db_tx)
+        std.sync.Sink.release(move fetch_tx)
+        std.sync.Sink.release(move ai_tx)
+        std.sync.Channel.release(move inbox)
+        std.sync.Channel.release(move db_ch)
+        std.sync.Channel.release(move fetch_ch)
+        std.sync.Channel.release(move ai_ch)
+    }
+}
+
+test "desktop_wheel_delta_accumulates_trackpad_events" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        let iv = d_item(1, "Long read", "hackernews", false, false)
+        let body = "## Intro\n\n".clone()
+        for i in 0..20u64 {
+            body = "${body}Paragraph ${i} with plenty of words so the reader has many scrollable blocks.\n\n"
+        }
+        iv.item.content_text = body
+        let st = DState {}
+        st.ui.items = [iv].to_vec()
+        st.ui.now = 1700000300
+        rebuild_visible(mut st.ui)
+        st.ui.mode = Mode.Reader
+        st.ui.reader_item = .Some(1u64)
+        st.pane = DeskPane.Reader
+
+        let db_ch = std.sync.Channel.new<DbCmd>(8)
+        let fetch_ch = std.sync.Channel.new<FetchCmd>(8)
+        let ai_ch = std.sync.Channel.new<AiCmd>(8)
+        let inbox = std.sync.Channel.new<Msg>(8)
+        let db_tx = db_ch.sink()
+        let fetch_tx = fetch_ch.sink()
+        let ai_tx = ai_ch.sink()
+        let cmds = ui.Cmds.new<DMsg>()
+
+        // Small trackpad deltas accumulate; they do not move one block per event.
+        desktop_update(mut st, DMsg.WheelDelta { pane: DeskPane.Reader, dy: 20.0 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        desktop_update(mut st, DMsg.WheelDelta { pane: DeskPane.Reader, dy: 20.0 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.reader_offset == 0u64
+        desktop_update(mut st, DMsg.WheelDelta { pane: DeskPane.Reader, dy: 20.0 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.reader_offset == 1u64
+        // A big flick is capped and does not jump the whole article.
+        desktop_update(mut st, DMsg.WheelDelta { pane: DeskPane.Reader, dy: 800.0 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.reader_offset <= 5u64
+        desktop_update(mut st, DMsg.WheelDelta { pane: DeskPane.Reader, dy: -2000.0 }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.ui.reader_offset < 5u64
+
+        std.sync.Sink.release(move db_tx)
+        std.sync.Sink.release(move fetch_tx)
+        std.sync.Sink.release(move ai_tx)
+        std.sync.Channel.release(move inbox)
+        std.sync.Channel.release(move db_ch)
+        std.sync.Channel.release(move fetch_ch)
+        std.sync.Channel.release(move ai_ch)
+    }
+}

@@ -1,0 +1,277 @@
+namespace bloodnews
+
+// GitHub repository browsing without cloning: repository metadata + recursive tree,
+// and raw text of individual files via the GitHub REST API with the user's token.
+
+pub const REPO_MAX_ENTRIES: u64 = 5000u64
+pub const REPO_MAX_FILE_BYTES: u64 = 200_000u64
+
+/// One file or directory in a repository tree.
+pub struct RepoEntry {
+    pub path: str = ""
+    pub kind: str = "file"
+    pub size: u64 = 0
+}
+
+/// Repository metadata plus its recursive tree.
+pub struct RepoInfo {
+    pub repo: str = ""
+    pub branch: str = ""
+    pub description: str = ""
+    pub language: str = ""
+    pub stars: i64 = 0
+    pub entries: Vec<RepoEntry> = Vec.new<RepoEntry>()
+    pub truncated: bool = false
+}
+
+/// Raw text of one repository file.
+pub struct RepoFileData {
+    pub repo: str = ""
+    pub path: str = ""
+    pub text: str = ""
+    pub truncated: bool = false
+}
+
+@derive(std.Json)
+struct GhRepoMeta {
+    full_name: Option<str>,
+    default_branch: Option<str>,
+    description: Option<str>,
+    language: Option<str>,
+    stargazers_count: Option<i64>,
+}
+
+@derive(std.Json)
+struct GhTreeItem {
+    path: Option<str>,
+    @std.Json(rename: "type")
+    kind: Option<str>,
+    size: Option<i64>,
+}
+
+@derive(std.Json)
+struct GhTreeResp {
+    tree: Option<Vec<GhTreeItem>>,
+    truncated: Option<bool>,
+}
+
+// ---------------------------------------------------------------------------
+// Validation boundaries (repo/path become URL path segments)
+// ---------------------------------------------------------------------------
+
+fn valid_repo_segment(s: str) -> bool {
+    let n = s.len()
+    if n == 0 || n > 100 { return false }
+    if s == "." || s == ".." { return false }
+    for i in 0..n {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
+        if !ok { return false }
+    }
+    return true
+}
+
+/// Validate `owner/name` and return the two encoded path segments.
+pub fn repo_segments(repo: str) -> Result<(str, str), FetchError> {
+    let trimmed = repo.trim()
+    let slash = -1i64
+    let count = 0u64
+    for i in 0..trimmed.len() {
+        if trimmed.byte(i) == '/' {
+            slash = i.to_i64()
+            count += 1
+        }
+    }
+    if count != 1 || slash <= 0 { return .Err(FetchError { message: "Invalid GitHub repository name" }) }
+    let owner = trimmed[0..slash.to_u64()].clone()
+    let name = trimmed[slash.to_u64() + 1..].clone()
+    if !valid_repo_segment(owner) || !valid_repo_segment(name) {
+        return .Err(FetchError { message: "Invalid GitHub repository name" })
+    }
+    let eo = ""
+    std.url.encode_component(mut eo, owner)
+    let en = ""
+    std.url.encode_component(mut en, name)
+    return .Ok((eo, en))
+}
+
+fn valid_rel_path(path: str) -> bool {
+    let n = path.len()
+    if n == 0 || n > 4096 { return false }
+    if path.byte(0) == '/' { return false }
+    if path.byte(n - 1) == '/' { return false }
+    let seg_len = 0u64
+    for i in 0..n {
+        let b = path.byte(i)
+        if b == 0 || b < 0x20 || b == 0x7F || b == '\\' { return false }
+        if b == '/' {
+            if seg_len == 0 { return false }
+            seg_len = 0
+        } else {
+            seg_len += 1
+        }
+    }
+    if seg_len == 0 { return false }
+    for seg in std.text.split(path, "/") {
+        if seg == "." || seg == ".." { return false }
+    }
+    return true
+}
+
+fn encode_rel_path(path: str) -> str {
+    let out = ""
+    let first = true
+    for seg in std.text.split(path, "/") {
+        if !first { out.push("/".clone()) }
+        std.url.encode_component(mut out, seg.clone())
+        first = false
+    }
+    return out
+}
+
+fn repo_http_error(what: str, status: u16, resp: http.ClientResponse) -> FetchError {
+    if status == 403 || status == 429 {
+        let body = match response_text(resp) { .Ok(t) => t, .Err(_) => "" }
+        let snip = snippet(body, STATUS_SNIPPET_CHARS)
+        if snip.is_empty() {
+            return FetchError { message: "GitHub rate limited (HTTP ${status})" }
+        }
+        return FetchError { message: "GitHub rate limited (HTTP ${status}): ${snip}" }
+    }
+    return FetchError { message: http_error_message(what, status, resp) }
+}
+
+// ---------------------------------------------------------------------------
+// Fetching
+// ---------------------------------------------------------------------------
+
+/// Fetch repository metadata and its recursive file tree.
+pub fn fetch_repo(repo: str, token: str) -> Result<RepoInfo, FetchError> needs { http.Client } {
+    let (eo, en) = repo_segments(repo)?
+    let display = "${repo.trim()}"
+    let meta_url = "https://api.github.com/repos/${eo}/${en}"
+    let resp = http_get(meta_url, token, "application/vnd.github+json", HTTP_TIMEOUT_MS)?
+    if resp.status == 404 {
+        return .Err(FetchError { message: "GitHub repository not found: ${display}" })
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(repo_http_error("GitHub repo failed", resp.status, resp))
+    }
+    let meta = response_json<GhRepoMeta>(resp)?
+    let branch_raw = match meta.default_branch {
+        .Some(b) => b,
+        .None => "main".clone(),
+    }
+    let branch = branch_raw.trim()
+    let branch_name = if branch.is_empty() { "main".clone() } else { branch.clone() }
+    let eb = ""
+    std.url.encode_component(mut eb, branch_name)
+    let tree_url = "https://api.github.com/repos/${eo}/${en}/git/trees/${eb}?recursive=1"
+    let tresp = http_get(tree_url, token, "application/vnd.github+json", HTTP_TIMEOUT_MS)?
+    if tresp.status == 409 {
+        return .Err(FetchError { message: "GitHub repository is empty: ${display}" })
+    }
+    if tresp.status < 200 || tresp.status >= 300 {
+        return .Err(repo_http_error("GitHub tree failed", tresp.status, tresp))
+    }
+    let parsed = response_json<GhTreeResp>(tresp)?
+    let items = match parsed.tree {
+        .Some(v) => v,
+        .None => Vec.new<GhTreeItem>(),
+    }
+    let entries = Vec.with_capacity<RepoEntry>(items.len())
+    let truncated = match parsed.truncated {
+        .Some(t) => t,
+        .None => false,
+    }
+    for item in items {
+        if entries.len() >= REPO_MAX_ENTRIES { break }
+        let raw_path = match item.path {
+            .Some(p) => p,
+            .None => continue,
+        }
+        let kind_raw = match item.kind {
+            .Some(k) => k,
+            .None => continue,
+        }
+        let kind = if kind_raw == "tree" {
+            "dir".clone()
+        } else if kind_raw == "blob" {
+            "file".clone()
+        } else {
+            continue
+        }
+        let p = raw_path.trim()
+        if p.is_empty() || p.len() > 4096 { continue }
+        let size_raw = match item.size {
+            .Some(s) => s,
+            .None => 0i64,
+        }
+        let size = if size_raw > 0 { size_raw.to_u64() } else { 0u64 }
+        entries.push(RepoEntry { path: p.clone(), kind, size })
+    }
+    let full = match meta.full_name {
+        .Some(f) => if f.trim().is_empty() { display } else { f.trim().clone() },
+        .None => display,
+    }
+    return .Ok(RepoInfo {
+        repo: full,
+        branch: branch_name,
+        description: match meta.description { .Some(d) => d.trim().clone(), .None => "".clone() },
+        language: match meta.language { .Some(l) => l.trim().clone(), .None => "".clone() },
+        stars: match meta.stargazers_count { .Some(s) => if s < 0 { 0i64 } else { s }, .None => 0i64 },
+        entries,
+        truncated,
+    })
+}
+
+fn cap_utf8_bytes(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes { return s.clone() }
+    let end = max_bytes
+    let i = end
+    while i < s.len() && (s.byte(i) & 0xC0) == 0x80 {
+        i += 1
+    }
+    return s[0..i].clone()
+}
+
+/// Fetch a single repository file as displayable text (raw media type).
+pub fn fetch_repo_file(repo: str, path: str, branch: str, token: str) -> Result<RepoFileData, FetchError> needs { http.Client } {
+    let (eo, en) = repo_segments(repo)?
+    if !valid_rel_path(path) {
+        return .Err(FetchError { message: "Invalid file path" })
+    }
+    let branch_trim = branch.trim()
+    let branch_name = if branch_trim.is_empty() { "main".clone() } else { branch_trim.clone() }
+    let eb = ""
+    std.url.encode_component(mut eb, branch_name)
+    let ep = encode_rel_path(path)
+    let url = "https://api.github.com/repos/${eo}/${en}/contents/${ep}?ref=${eb}"
+    let resp = http_get(url, token, "application/vnd.github.raw+json", HTTP_TIMEOUT_MS)?
+    if resp.status == 404 {
+        return .Err(FetchError { message: "File not found: ${path}" })
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(repo_http_error("GitHub file failed", resp.status, resp))
+    }
+    let raw = match response_text(resp) {
+        .Ok(t) => t,
+        .Err(_) => return .Err(FetchError { message: "GitHub file is not UTF-8 text (binary files are not shown)" }),
+    }
+    let has_nul = false
+    for i in 0..raw.len() {
+        if raw.byte(i) == 0 {
+            has_nul = true
+            break
+        }
+    }
+    if has_nul {
+        return .Err(FetchError { message: "Binary file not shown: ${path}" })
+    }
+    let lf = std.text.replace(raw, "\r\n", "\n")
+    let normalized = std.text.replace(lf, "\r", "\n")
+    let expanded = std.text.replace(normalized, "\t", "    ")
+    let truncated = expanded.len() > REPO_MAX_FILE_BYTES
+    let text = cap_utf8_bytes(expanded, REPO_MAX_FILE_BYTES)
+    return .Ok(RepoFileData { repo: "${repo.trim()}", path: path.clone(), text, truncated })
+}

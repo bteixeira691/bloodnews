@@ -1,0 +1,430 @@
+namespace bloodnews
+
+pub const MAX_SLUG_CHARS: u64 = 60
+pub const MAX_NOTE_TAGS: u64 = 12
+pub const MAX_TAG_COUNT: u64 = 99
+
+pub struct VaultError {
+    pub message: str = "",
+}
+
+pub struct WriteOutcome {
+    pub ok: bool = false,
+    pub path: str = "",
+    pub message: str = "",
+}
+
+pub struct TrashOutcome {
+    pub ok: bool = false,
+    pub already_missing: bool = false,
+    pub trash_path: str = "",
+    pub message: str = "",
+}
+
+pub fn path_exists(path: str) -> bool needs { std.sys.Fs } {
+    let exists = try { std.sys.Fs.exists(path)? } catch { _ => return false }
+    return exists
+}
+
+fn trim_trailing_slash(path: str) -> str {
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) == '/' {
+        end -= 1
+    }
+    return path[0..end].clone()
+}
+
+fn path_within(root: str, path: str) -> bool {
+    if root == "/" { return path.starts_with("/") }
+    return path == root || path.starts_with("${root}/")
+}
+
+fn recorded_note_is_safe(path: str) -> bool {
+    if !path.starts_with("/") || path.contains("..") { return false }
+    let leaf = base_name(path)
+    let n = leaf.len()
+    if n < 15u64 || n > 255u64 || !leaf.ends_with(".md") { return false }
+    if leaf.byte(4u64) != '-' || leaf.byte(7u64) != '-' || leaf.byte(10u64) != '-' { return false }
+    for i in 0..n {
+        let b = leaf.byte(i)
+        let digit = b >= '0' && b <= '9'
+        let word = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+        if !(digit || word || b == '-' || b == '_' || b == '.') { return false }
+    }
+    if leaf.byte(0) < '0' || leaf.byte(0) > '9' { return false }
+    if leaf.byte(1) < '0' || leaf.byte(1) > '9' { return false }
+    if leaf.byte(2) < '0' || leaf.byte(2) > '9' { return false }
+    if leaf.byte(3) < '0' || leaf.byte(3) > '9' { return false }
+    if leaf.byte(5) < '0' || leaf.byte(5) > '9' { return false }
+    if leaf.byte(6) < '0' || leaf.byte(6) > '9' { return false }
+    if leaf.byte(8) < '0' || leaf.byte(8) > '9' { return false }
+    if leaf.byte(9) < '0' || leaf.byte(9) > '9' { return false }
+    return true
+}
+
+fn base_name(path: str) -> str {
+    let i = path.len()
+    while i > 0 {
+        if path.byte(i - 1) == '/' { return path[i..].clone() }
+        i -= 1
+    }
+    return path.clone()
+}
+
+/// Lowercase ASCII slug: alnum runs kept, other runs become `-`, trimmed, <= 60 chars.
+pub fn slugify(title: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(title.len())
+    let pending = false
+    for i in 0..title.len() {
+        let b = title.byte(i)
+        let lb = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        let is_word = (lb >= 'a' && lb <= 'z') || (lb >= '0' && lb <= '9')
+        if is_word {
+            if pending && out.len() > 0 {
+                if out.len() >= MAX_SLUG_CHARS { break }
+                out.push_byte('-')
+            }
+            pending = false
+            if out.len() >= MAX_SLUG_CHARS { break }
+            out.push_byte(lb)
+        } else {
+            pending = true
+        }
+    }
+    let raw = out.to_str() ?? ""
+    let trimmed = std.text.trim_matches(raw, "-")
+    if trimmed.is_empty() { return "item" }
+    return trimmed
+}
+
+/// Date part for a note: item's published_at (or fetched_at) in UTC.
+pub fn note_day(item: Item) -> str {
+    let ts = if item.published_at > 0 { item.published_at } else { item.fetched_at }
+    if ts <= 0 { return "1970-01-01" }
+    return utc_date_str(ts)
+}
+
+pub fn note_filename(item: Item) -> str {
+    return "${note_day(item)}-${slugify(item.title)}.md"
+}
+
+/// Full target path inside the vault (`<root>/<notes_dir>/<date>-<slug>.md`).
+pub fn note_path(vault_root: str, notes_dir: str, filename: str) -> str {
+    let root = trim_trailing_slash(vault_root)
+    return "${root}/${notes_dir}/${filename}"
+}
+
+fn yaml_escape(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 2u64)
+    out.push_byte('"')
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '\\' {
+            out.push_byte('\\')
+            out.push_byte('\\')
+        } else if b == '"' {
+            out.push_byte('\\')
+            out.push_byte('"')
+        } else if b == '\n' || b == '\r' || b == '\t' {
+            out.push_byte(' ')
+        } else if b < 0x20 || b == 0x7F {
+            // drop
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte('"')
+    return out.to_str() ?? "\"\""
+}
+
+fn sanitize_tag_part(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+        if ok {
+            out.push_byte(b)
+        } else {
+            out.push_byte('-')
+        }
+    }
+    return out.to_str() ?? "unknown"
+}
+
+pub fn source_tag(source: str) -> str {
+    return "source/${sanitize_tag_part(source)}"
+}
+
+/// Frontmatter tags: news, source/<source>, topic/<topic> (deduped, max 12).
+pub fn note_tags(item: Item) -> Vec<str> {
+    let tags = Vec.with_capacity<str>(4u64)
+    tags.push("news".clone())
+    tags.push(source_tag(item.source))
+    for t in item.topics {
+        let tag = "topic/${sanitize_tag_part(t)}"
+        if !tags.contains(tag) && tags.len() < MAX_NOTE_TAGS {
+            tags.push(tag)
+        }
+    }
+    return tags
+}
+
+/// Render the complete Obsidian note for one item.
+pub fn render_note(item: Item) -> str {
+    let title = yaml_escape(item.title)
+    let url = yaml_escape(item.url)
+    let source = yaml_escape(item.source)
+    let author = yaml_escape(item.author)
+    let tags = note_tags(item)
+    let block_tags = false
+    for t in tags {
+        if t.contains("]") || t.contains(",") {
+            block_tags = true
+        }
+    }
+
+    let ts = if item.published_at > 0 { item.published_at } else { item.fetched_at }
+    let published_iso = std.time.format_rfc3339(std.time.Timestamp { ns: ts * 1_000_000_000i64 })
+    let day = note_day(item)
+    let starred_text = if item.starred { "true" } else { "false" }
+
+    let out = std.text.with_capacity(1024u64)
+    out.push("---\n")
+    out.push("title: ${title}\n")
+    out.push("project: news\n")
+    out.push("type: news\n")
+    out.push("status: saved\n")
+    if block_tags {
+        out.push("tags:\n")
+        for t in tags {
+            out.push("  - ${t}\n")
+        }
+    } else {
+        out.push("tags: [")
+        let first = true
+        for t in tags {
+            if !first { out.push(", ") }
+            out.push(t.clone())
+            first = false
+        }
+        out.push("]\n")
+    }
+    out.push("created: ${day}\n")
+    out.push("url: ${url}\n")
+    out.push("source: ${source}\n")
+    out.push("author: ${author}\n")
+    out.push("published: ${published_iso}\n")
+    out.push("starred: ${starred_text}\n")
+    out.push("bloodnews_id: ${item.id}\n")
+    out.push("---\n\n")
+
+    out.push("# ${item.title}\n\n")
+    let summary_text = if item.summary.is_empty() { "(no summary)" } else { item.summary.clone() }
+    out.push("> ${summary_text}\n\n")
+    let body = if item.content_text.is_empty() { "Full text unavailable. Open the source URL." } else { item.content_text.clone() }
+    out.push("${body}\n\n")
+    if !item.ai_summary.is_empty() {
+        out.push("## AI summary\n\n")
+        out.push("${item.ai_summary}\n\n")
+    }
+    out.push("## Source\n\n")
+    out.push("- [${item.title}](${item.url})\n")
+    return out
+}
+
+/// Build a note for one item, creating `notes_dir` (never the vault root) and
+/// choosing `-2`..`-99` when the filename already exists.
+pub fn write_note(vault_root: str, notes_dir: str, item: Item) -> WriteOutcome needs { std.sys.Fs } {
+    let root = trim_trailing_slash(vault_root)
+    if root.is_empty() {
+        return WriteOutcome { message: "vault root is not configured" }
+    }
+    if notes_dir.is_empty() || notes_dir.starts_with("/") || notes_dir.contains("..") {
+        return WriteOutcome { message: "invalid notes directory" }
+    }
+    if !path_exists(root) {
+        return WriteOutcome { message: "vault root not found: ${root}" }
+    }
+    let real_root = try { std.sys.Fs.resolve(root)? } catch { e => return WriteOutcome { message: "cannot resolve vault root: ${e}" } }
+    let dir = "${real_root}/${notes_dir}"
+    let made = try { std.sys.Fs.make_dir_all(dir)? } catch { e => return WriteOutcome { message: "cannot create notes directory: ${e}" } }
+    let _ = made
+    let real_dir = try { std.sys.Fs.resolve(dir)? } catch { e => return WriteOutcome { message: "cannot resolve notes directory: ${e}" } }
+    if !path_within(real_root, real_dir) {
+        return WriteOutcome { message: "notes directory escapes the vault" }
+    }
+    let filename = note_filename(item)
+    let stem = filename[0..filename.len() - 3].clone()
+    let target = "${real_dir}/${filename}"
+    if path_exists(target) {
+        let found = false
+        let n = 2u64
+        while n <= MAX_TAG_COUNT {
+            let cand = "${real_dir}/${stem}-${n}.md"
+            if !path_exists(cand) {
+                target = cand
+                found = true
+                break
+            }
+            n += 1
+        }
+        if !found {
+            return WriteOutcome { message: "too many notes with the same name" }
+        }
+    }
+    let text = render_note(item)
+    let wrote = try { std.sys.Fs.write_atomic(target, text)? } catch { e => return WriteOutcome { message: "cannot write note: ${e}" } }
+    let _ = wrote
+    return WriteOutcome { ok: true, path: target, message: "Saved to ${target}" }
+}
+
+
+/// Render a daily brief as an Obsidian note.
+pub fn render_brief_note(day: str, provider: str, markdown: str) -> str {
+    let safe = sanitize_tag_part(day)
+    let title = yaml_escape("Daily brief — ${safe}")
+    let prov = yaml_escape(provider)
+    let tag_prov = sanitize_tag_part(if provider.is_empty() { "ai" } else { provider })
+    let out = std.text.with_capacity(1024u64)
+    out.push("---\n")
+    out.push("title: ${title}\n")
+    out.push("project: news\n")
+    out.push("type: daily-brief\n")
+    out.push("status: saved\n")
+    out.push("tags: [news, daily-brief, source/bloodnews, ai/${tag_prov}]\n")
+    out.push("created: ${safe}\n")
+    out.push("provider: ${prov}\n")
+    out.push("---\n\n")
+    out.push("# Daily brief — ${safe}\n\n")
+    out.push("${markdown}\n")
+    return out
+}
+
+/// Write a daily brief Markdown note into `<vault_root>/<notes_dir>/<day>-daily-brief.md`.
+pub fn write_brief_note(vault_root: str, notes_dir: str, day: str, provider: str, markdown: str) -> WriteOutcome needs { std.sys.Fs } {
+    let root = trim_trailing_slash(vault_root)
+    if root.is_empty() {
+        return WriteOutcome { message: "vault root is not configured" }
+    }
+    if notes_dir.is_empty() || notes_dir.starts_with("/") || notes_dir.contains("..") {
+        return WriteOutcome { message: "invalid notes directory" }
+    }
+    if markdown.trim().is_empty() {
+        return WriteOutcome { message: "No brief to save" }
+    }
+    if !path_exists(root) {
+        return WriteOutcome { message: "vault root not found: ${root}" }
+    }
+    let real_root = try { std.sys.Fs.resolve(root)? } catch { e => return WriteOutcome { message: "cannot resolve vault root: ${e}" } }
+    let dir = "${real_root}/${notes_dir}"
+    let made = try { std.sys.Fs.make_dir_all(dir)? } catch { e => return WriteOutcome { message: "cannot create notes directory: ${e}" } }
+    let _ = made
+    let real_dir = try { std.sys.Fs.resolve(dir)? } catch { e => return WriteOutcome { message: "cannot resolve notes directory: ${e}" } }
+    if !path_within(real_root, real_dir) {
+        return WriteOutcome { message: "notes directory escapes the vault" }
+    }
+    let safe = sanitize_tag_part(if day.trim().is_empty() { "brief" } else { day.trim() })
+    let base = "${safe}-daily-brief"
+    let target = "${real_dir}/${base}.md"
+    if path_exists(target) {
+        let found = false
+        let n = 2u64
+        while n <= MAX_TAG_COUNT {
+            let cand = "${real_dir}/${base}-${n}.md"
+            if !path_exists(cand) {
+                target = cand
+                found = true
+                break
+            }
+            n += 1
+        }
+        if !found {
+            return WriteOutcome { message: "too many brief notes for ${safe}" }
+        }
+    }
+    let text = render_brief_note(safe, provider, markdown)
+    let wrote = try { std.sys.Fs.write_atomic(target, text)? } catch { e => return WriteOutcome { message: "cannot write note: ${e}" } }
+    let _ = wrote
+    return WriteOutcome { ok: true, path: target, message: "Saved to ${target}" }
+}
+
+/// Remove a file just written (used when the DB update after writing fails).
+pub fn remove_file(path: str) -> Result<(), VaultError> needs { std.sys.Fs } {
+    let removed = try { std.sys.Fs.remove(path)? } catch { e => return .Err(VaultError { message: "cannot remove ${path}: ${e}" }) }
+    let _ = removed
+    return .Ok(())
+}
+
+/// Permanently remove a saved note inside the vault without moving it to `.trash`.
+/// Used for X Posts so deleted Post text is not retained.
+pub fn unlink_note(vault_root: str, saved_path: str) -> TrashOutcome needs { std.sys.Fs } {
+    let root = trim_trailing_slash(vault_root)
+    if root.is_empty() {
+        return TrashOutcome { message: "vault root is not configured" }
+    }
+    if !path_exists(saved_path) {
+        return TrashOutcome { already_missing: true, message: "Note already missing" }
+    }
+    let real_root = try { std.sys.Fs.resolve(root)? } catch { e => return TrashOutcome { message: "cannot resolve vault root: ${e}" } }
+    let real_saved = try { std.sys.Fs.resolve(saved_path)? } catch { e => return TrashOutcome { message: "cannot resolve note path: ${e}" } }
+    let inside = path_within(real_root, real_saved) && real_saved != real_root
+    if !inside && !recorded_note_is_safe(real_saved.clone()) {
+        return TrashOutcome { message: "note path is outside the vault: ${saved_path}" }
+    }
+    match remove_file(real_saved) {
+        .Ok(_) => return TrashOutcome { ok: true, message: "Note removed" },
+        .Err(e) => return TrashOutcome { message: e.message },
+    }
+}
+
+/// Move a saved note into `<vault_root>/.trash/` (collision suffix `.1`, `.2`, ...).
+pub fn trash_note(vault_root: str, saved_path: str) -> TrashOutcome needs { std.sys.Fs } {
+    let root = trim_trailing_slash(vault_root)
+    if root.is_empty() {
+        return TrashOutcome { message: "vault root is not configured" }
+    }
+    if !path_exists(saved_path) {
+        return TrashOutcome { already_missing: true, message: "Note already missing" }
+    }
+    let real_root = try { std.sys.Fs.resolve(root)? } catch { e => return TrashOutcome { message: "cannot resolve vault root: ${e}" } }
+    let real_saved = try { std.sys.Fs.resolve(saved_path)? } catch { e => return TrashOutcome { message: "cannot resolve note path: ${e}" } }
+    let inside = path_within(real_root, real_saved) && real_saved != real_root
+    let trash_dir = "${real_root}/.trash"
+    if !inside {
+        if !recorded_note_is_safe(real_saved.clone()) {
+            return TrashOutcome { message: "note path is outside the vault: ${saved_path}" }
+        }
+        let note_dir = try { std.path.parent(real_saved.clone())? } catch { _ => return TrashOutcome { message: "note path is outside the vault: ${saved_path}" } }
+        trash_dir = "${note_dir}/.trash"
+    }
+    let made = try { std.sys.Fs.make_dir_all(trash_dir)? } catch { e => return TrashOutcome { message: "cannot create .trash directory: ${e}" } }
+    let _ = made
+    let base = base_name(real_saved.clone())
+    let target = "${trash_dir}/${base}"
+    if path_exists(target) {
+        let found = false
+        let n = 1u64
+        while n <= MAX_TAG_COUNT {
+            let cand = "${trash_dir}/${base}.${n}"
+            if !path_exists(cand) {
+                target = cand
+                found = true
+                break
+            }
+            n += 1
+        }
+        if !found {
+            return TrashOutcome { message: "too many files with the same name in .trash" }
+        }
+    }
+    let moved = try { std.sys.Fs.rename(real_saved, target)? } catch { e => return TrashOutcome { message: "cannot move note to trash: ${e}" } }
+    let _ = moved
+    return TrashOutcome { ok: true, trash_path: target, message: "Note moved to .trash" }
+}
+
+/// Move a note back out of `.trash` (used when the DB delete fails after the move).
+pub fn restore_note(trash_path: str, original_path: str) -> Result<(), VaultError> needs { std.sys.Fs } {
+    let moved = try { std.sys.Fs.rename(trash_path, original_path)? } catch { e => return .Err(VaultError { message: "cannot restore note: ${e}" }) }
+    let _ = moved
+    return .Ok(())
+}

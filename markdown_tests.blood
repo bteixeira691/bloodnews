@@ -1,0 +1,149 @@
+namespace bloodnews
+
+test "markdown_headings_emphasis_links_code" {
+    let md = "# Title\n\n## Sub *heading*\n\n**bold** and *italic* and __strong__ and _em_ and ~~gone~~ and `code **x** <b>`.\n\nSee [the docs](https://example.com/docs) and [ref link][r1] and <https://auto.example/x>.\n\n[r1]: https://example.com/ref\n"
+    let out = markdown_to_text(md)
+    assert out.contains("Title")
+    assert out.contains("Sub heading")
+    assert !out.contains("#")
+    assert out.contains("bold and italic and strong and em and gone and code **x** <b>.")
+    assert out.contains("See the docs (https://example.com/docs) and ref link (https://example.com/ref) and https://auto.example/x.")
+    assert !out.contains("r1]:")
+}
+
+test "markdown_html_tags_and_entities" {
+    let md = "<p align=\"center\"><img src=\"x.png\" alt=\"Banner Image\"></p>\n<h1 align=\"center\">Smooth</h1>\n<p align=\"center\"><a href=\"https://example.com/dl\">Download</a> · <a href=\"x\">Discord</a><br>second line &amp; more</p>\n<div align=\"center\"><picture><source srcset=\"a\"><img alt=\"Bloodshot\" src=\"b\"></picture>\n\n**Bold text**\n\n</div>\n"
+    let out = markdown_to_text(md)
+    assert out.contains("Banner Image")
+    assert out.contains("Smooth")
+    assert out.contains("Download (https://example.com/dl) · Discord")
+    assert out.contains("second line & more")
+    assert out.contains("Bloodshot")
+    assert out.contains("Bold text")
+    assert !out.contains("<p")
+    assert !out.contains("<img")
+    assert !out.contains("align=")
+    assert !out.contains("<div")
+}
+
+test "markdown_lists_tasks_tables_quotes_alerts" {
+    let md = "- one\n- two\n  - nested\n- [x] done\n- [ ] todo\n\n1. first\n2. second\n\n| Path | What |\n| --- | --- |\n| `a/` | Alpha [link](https://x) |\n\n> quoted line\n\n> [!WARNING]\n> **Early** version\n"
+    let out = markdown_to_text(md)
+    assert out.contains("• one")
+    assert out.contains("• two")
+    assert out.contains("  • nested")
+    assert out.contains("☑ done")
+    assert out.contains("☐ todo")
+    assert out.contains("1. first")
+    assert out.contains("2. second")
+    assert out.contains("Path | What")
+    assert out.contains("a/ | Alpha link")
+    assert !out.contains("--- | ---")
+    assert out.contains("quoted line")
+    assert out.contains("Warning:")
+    assert out.contains("Early version")
+}
+
+test "markdown_fenced_code_preserved" {
+    let md = "Intro\n\n```rust\nfn main() {\n    let v: Vec<u8> = vec![1, 2]; // *not emphasis*\n    println!(\"<b>hi</b> {}\", 1);\n}\n```\n\nAfter\n"
+    let out = markdown_to_text(md)
+    assert out.contains("Intro\n\nfn main() {")
+    assert out.contains("let v: Vec<u8> = vec![1, 2]; // *not emphasis*")
+    assert out.contains("println!(\"<b>hi</b> {}\", 1);")
+    assert !out.contains("```")
+    assert out.contains("After")
+}
+
+test "markdown_badges_escapes_footnotes" {
+    let md = "[![MIT License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)\n\nEscaped \\*star\\* and arr[0] stays.\n\n[^1]: footnote body\n"
+    let out = markdown_to_text(md)
+    assert out.contains("MIT License")
+    assert !out.contains("shields.io")
+    assert out.contains("Escaped *star* and arr[0] stays.")
+    assert out.contains("[1] footnote body")
+}
+
+test "markdown_real_github_readme_shapes" {
+    let md = "<p align=\"center\"><img src=\"docs/images/banner.webp\" width=\"100%\" alt=\"The bar over three wallpapers\"></p>\n<h1 align=\"center\">Smooth</h1>\n<p align=\"center\">A shell for Windows 11.</p>\n<p align=\"center\"><a href=\"https://github.com/x/releases/latest\">Download</a> · <a href=\"https://discord.gg/x\">Discord</a></p>\n\n![Dark theme: quick settings](docs/images/dark.jpg)\n\n# [![Blood Browser by Context.dev](docs/assets/banner.png)](https://link.context.dev/blood)\n\n<div align=\"center\">\n  <picture>\n    <source media=\"(prefers-color-scheme: dark)\" srcset=\"docs/brand/bloodshot-dark.svg\">\n    <img alt=\"Bloodshot\" src=\"docs/brand/bloodshot-light.svg\" width=\"400\">\n  </picture>\n\n**A code-first film studio written in [Blood](https://github.com/anomalyco/blood).**\n\n[Install](#install) · [Example films](docs/films.md) · [Make a film](skills/bloodshot/references/first-film.md) · [Docs](docs/)\n\n</div>\n\n> [!WARNING]\n> **Bloodshot is early (`0.1.0`) and will change a lot.**\n> It targets Blood `0.0.23`.\n"
+    let out = markdown_to_text(md)
+    assert out.contains("The bar over three wallpapers")
+    assert out.contains("Smooth")
+    assert out.contains("A shell for Windows 11.")
+    assert out.contains("Download (https://github.com/x/releases/latest) · Discord (https://discord.gg/x)")
+    assert out.contains("Dark theme: quick settings")
+    assert out.contains("Blood Browser by Context.dev")
+    assert out.contains("Bloodshot")
+    assert out.contains("A code-first film studio written in Blood (https://github.com/anomalyco/blood).")
+    assert out.contains("Install · Example films · Make a film · Docs")
+    assert out.contains("Warning:")
+    assert out.contains("Bloodshot is early (0.1.0) and will change a lot.")
+    assert out.contains("It targets Blood 0.0.23.")
+    assert !out.contains("<p")
+    assert !out.contains("<img")
+    assert !out.contains("![")
+    assert !out.contains("**")
+    assert !out.contains("](http")
+    assert !out.contains("align=")
+}
+
+test "markdown_empty_and_cap" {
+    assert markdown_to_text("   \n\n \n").is_empty()
+    let big = std.text.with_capacity(80_000u64)
+    let i = 0u64
+    while i < 20_000 {
+        big.push("word ")
+        i += 1
+    }
+    let out = markdown_to_text(big)
+    assert std.text.char_count(out) <= HTML_TEXT_CAP_CHARS
+}
+
+
+test "markdown_links_keep_visible_urls_and_skip_relative" {
+    let md = "Read [docs](https://example.com/docs) and [rel](docs/x.md) and [mail](mailto:a@example.com).\n\n<a href=\"https://example.com/html\">HTML link</a> and <a href=\"/local\">local</a>\n\n[ref text][r]\n\n[r]: https://example.com/ref\n\n[auth]: https://example.com/auth\n\n[auth]\n"
+    let out = markdown_to_text(md)
+    assert out.contains("docs (https://example.com/docs)")
+    assert out.contains("rel")
+    assert !out.contains("docs/x.md")
+    assert out.contains("mail (mailto:a@example.com)")
+    assert out.contains("HTML link (https://example.com/html)")
+    assert out.contains("local")
+    assert out.contains("ref text (https://example.com/ref)")
+    assert out.contains("auth (https://example.com/auth)")
+}
+
+test "markdown_bounds_pathological_brackets_and_nesting" {
+    let many = std.text.with_capacity(4005u64)
+    let i = 0u64
+    while i < 4000 {
+        many.push("[")
+        i += 1
+    }
+    many.push("tail")
+    let out = markdown_to_text(many)
+    assert std.text.char_count(out) <= HTML_TEXT_CAP_CHARS
+    assert out.contains("tail")
+
+    let nested = std.text.with_capacity(2000u64)
+    let j = 0u64
+    while j < 400 {
+        nested.push("[*")
+        j += 1
+    }
+    nested.push("x")
+    let k = 0u64
+    while k < 400 {
+        nested.push("*]")
+        k += 1
+    }
+    let out2 = markdown_to_text(nested)
+    assert std.text.char_count(out2) <= HTML_TEXT_CAP_CHARS
+
+    let huge = std.text.with_capacity(300_005u64)
+    let h = 0u64
+    while h < 300_000 {
+        huge.push("[")
+        h += 1
+    }
+    assert std.text.char_count(markdown_to_text(huge)) <= HTML_TEXT_CAP_CHARS
+}

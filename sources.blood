@@ -1,0 +1,945 @@
+namespace bloodnews
+
+pub const HTTP_TIMEOUT_MS: u64 = 15_000
+pub const HTTP_MAX_BYTES: u64 = 2 * 1024 * 1024
+pub const HTTP_MAX_REDIRECTS: u32 = 5
+pub const STATUS_SNIPPET_CHARS: u64 = 200
+
+/// Error with only a user-safe message (never contains tokens).
+pub struct FetchError {
+    pub message: str = "",
+}
+
+/// Outcome of one source adapter run (never aborts the refresh).
+pub struct SourceOutcome {
+    pub source: str = ""
+    pub items: Vec<RawItem> = Vec.new<RawItem>()
+    pub ok: bool = true
+    pub status: str = ""
+    pub cursors: Vec<CursorEntry> = Vec.new<CursorEntry>()
+}
+
+pub struct RefreshOutcome {
+    pub items: Vec<RawItem> = Vec.new<RawItem>()
+    pub statuses: Vec<SourceStatus> = Vec.new<SourceStatus>()
+    pub cursors: Vec<CursorEntry> = Vec.new<CursorEntry>()
+}
+
+// ---------------------------------------------------------------------------
+// Text helpers
+// ---------------------------------------------------------------------------
+
+/// Strip C0 controls and collapse whitespace runs into single spaces; trim.
+pub fn clean_text(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    let pending = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let is_ws = b < 0x20 || b == 0x7F || b == ' '
+        if is_ws {
+            if out.len() > 0 { pending = true }
+        } else {
+            if pending {
+                out.push_byte(' ')
+                pending = false
+            }
+            out.push_byte(b)
+        }
+    }
+    return out.to_str() ?? ""
+}
+
+/// Truncate to at most `max_chars` scalars on a UTF-8 boundary.
+pub fn truncate_chars(s: str, max_chars: u64) -> str {
+    return cap_chars(s, max_chars)
+}
+
+/// Short single-line text for chats/status and HTTP error snippets.
+pub fn snippet(s: str, max_chars: u64) -> str {
+    return cap_chars(clean_text(s), max_chars)
+}
+
+priv fn url_literal_end(text: str, start: u64) -> u64 {
+    let i = start
+    while i < text.len() {
+        let b = text.byte(i)
+        if b <= 0x20u8 || b == 0x7fu8 || b == '"' || b == '\'' || b == '<' || b == '>' || b == '`' {
+            return i
+        }
+        i += 1u64
+    }
+    return text.len()
+}
+
+priv fn sanitize_url_literal(url: str) -> str {
+    let scheme_end = if url.starts_with("https://") { 8u64 } else if url.starts_with("http://") { 7u64 } else { return url.clone() }
+    let auth_end = url.len()
+    let i = scheme_end
+    while i < url.len() {
+        let b = url.byte(i)
+        if b == '/' || b == '?' || b == '#' {
+            auth_end = i
+            break
+        }
+        i += 1u64
+    }
+    let authority = url[scheme_end..auth_end]
+    let at = -1i64
+    let j = 0u64
+    while j < authority.len() {
+        if authority.byte(j) == '@' { at = j.to_i64() }
+        j += 1u64
+    }
+    let host_part = if at >= 0i64 { authority[at.to_u64() + 1u64..] } else { authority }
+    let out = std.text.with_capacity(url.len() + 16u64)
+    out.push(url[0..scheme_end])
+    if at >= 0i64 {
+        out.push("[redacted]@")
+    }
+    out.push(host_part)
+    let rest_start = auth_end
+    let rest = url[rest_start..]
+    let q = find_byte(rest, 0u64, '?')
+    let h = find_byte(rest, 0u64, '#')
+    if q is .Some(_) || h is .Some(_) {
+        let cut = match q {
+            .Some(v) => match h {
+                .Some(w) => if v < w { v } else { w },
+                .None => v,
+            },
+            .None => h ?? 0u64,
+        }
+        out.push(rest[0..cut])
+        out.push("[redacted]")
+    } else {
+        out.push(rest)
+    }
+    return out
+}
+
+/// Remove userinfo and query/fragment values from any URLs embedded in a message.
+pub fn redact_url_secrets(text: str) -> str {
+    let out = std.text.with_capacity(text.len() + 16u64)
+    let i = 0u64
+    while i < text.len() {
+        let https_at = std.text.find_sub_in(text, i, text.len(), "https://")
+        let http_at = std.text.find_sub_in(text, i, text.len(), "http://")
+        let next = match https_at {
+            .Some(a) => match http_at {
+                .Some(b) => if a < b { https_at } else { http_at },
+                .None => https_at,
+            },
+            .None => http_at,
+        }
+        let .Some(start) = next else {
+            out.push(text[i..])
+            break
+        }
+        if start > i { out.push(text[i..start]) }
+        let end = url_literal_end(text, start)
+        out.push(sanitize_url_literal(text[start..end].clone()))
+        i = end
+    }
+    return out
+}
+
+// ---------------------------------------------------------------------------
+// URL canonicalization
+// ---------------------------------------------------------------------------
+
+priv fn find_byte(s: str, from: u64, ch: u8) -> Option<u64> {
+    let i = from
+    while i < s.len() {
+        if s.byte(i) == ch { return .Some(i) }
+        i += 1
+    }
+    return .None
+}
+
+priv fn all_digits(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+priv fn trimmed_trailing_slashes(s: str) -> str {
+    let end = s.len()
+    while end > 0 && s.byte(end - 1) == '/' {
+        end -= 1
+    }
+    if end == s.len() { return s.clone() }
+    return s[0..end].clone()
+}
+
+priv fn query_key(part: str) -> str {
+    match find_byte(part, 0, '=') {
+        .Some(at) => return std.text.lower(part[0..at].clone()),
+        .None => return std.text.lower(part.clone()),
+    }
+}
+
+priv fn drop_query_param(key: str) -> bool {
+    if key.starts_with("utm_") { return true }
+    return key == "fbclid" || key == "gclid" || key == "ref" || key == "ref_src"
+}
+
+priv fn filter_query(query: str) -> str {
+    let kept = Vec.new<str>()
+    for part in std.text.split(query, "&") {
+        if part.is_empty() { continue }
+        let key = query_key(part)
+        if drop_query_param(key) { continue }
+        kept.push(part.clone())
+    }
+    return std.text.join(kept, "&")
+}
+
+pub fn host_of_url(raw: str) -> str {
+    let t = raw.trim()
+    let .Some(pos) = std.text.find_sub_in(t, 0, t.len(), "://") else { return "" }
+    let start = pos + 3
+    let n = t.len()
+    let i = start
+    let mut_end = n
+    while i < n {
+        let b = t.byte(i)
+        if b == '/' || b == '?' || b == '#' {
+            mut_end = i
+            break
+        }
+        i += 1
+    }
+    let auth = ""
+    if mut_end > start { auth = t[start..mut_end].clone() }
+    if auth.is_empty() { return "" }
+    // Strip optional userinfo and port.
+    if find_byte(auth, 0, '@') is .Some(at) {
+        auth = auth[at + 1..].clone()
+    }
+    if auth.starts_with("[") {
+        let close = find_byte(auth, 0, ']')
+        if close is .Some(c) {
+            return std.text.ascii_lower_str(auth[0..c + 1].clone())
+        }
+    }
+    match find_byte(auth, 0, ':') {
+        .Some(c) => return std.text.ascii_lower_str(auth[0..c].clone()),
+        .None => return std.text.ascii_lower_str(auth),
+    }
+}
+
+/// Canonicalize an http(s) URL; `None` for anything else.
+pub fn canonical_url(raw: str) -> Option<str> {
+    let t = raw.trim()
+    if t.is_empty() { return .None }
+    let .Some(pos) = std.text.find_sub_in(t, 0, t.len(), "://") else { return .None }
+    if pos == 0 { return .None }
+    let scheme = std.text.ascii_lower_str(t[0..pos].clone())
+    if scheme != "http" && scheme != "https" { return .None }
+    let after = pos + 3
+    let end = find_byte(t, after, '#') ?? t.len()
+    if after >= end { return .None }
+    // Authority ends at the first '/' or '?'.
+    let auth_end = end
+    let i = after
+    while i < end {
+        let b = t.byte(i)
+        if b == '/' || b == '?' {
+            auth_end = i
+            break
+        }
+        i += 1
+    }
+    if auth_end <= after { return .None }
+    let auth = t[after..auth_end].clone()
+    if find_byte(auth, 0, '@') is .Some(at) {
+        auth = auth[at + 1..].clone()
+    }
+    if auth.is_empty() { return .None }
+
+    let host = ""
+    let port = ""
+    if auth.starts_with("[") {
+        let close = find_byte(auth, 0, ']') ?? 0u64
+        if close == 0 { return .None }
+        host = std.text.ascii_lower_str(auth[0..close + 1].clone())
+        if close + 1 < auth.len() && auth.byte(close + 1) == ':' {
+            port = auth[close + 2..].clone()
+        }
+    } else {
+        let colon = find_byte(auth, 0, ':')
+        if colon is .Some(c) {
+            let maybe_port = auth[c + 1..].clone()
+            if all_digits(maybe_port) {
+                host = std.text.ascii_lower_str(auth[0..c].clone())
+                port = maybe_port
+            } else {
+                host = std.text.ascii_lower_str(auth.clone())
+            }
+        } else {
+            host = std.text.ascii_lower_str(auth.clone())
+        }
+    }
+    if host.starts_with("www.") {
+        host = host[4..].clone()
+    }
+    // X/Twitter aliases collapse to one canonical host so X API and RSS bridge URLs dedupe.
+    if host == "twitter.com" || host == "mobile.twitter.com" || host == "fxtwitter.com" || host == "vxtwitter.com" {
+        host = "x.com".clone()
+    }
+    if host.is_empty() { return .None }
+    if !port.is_empty() {
+        if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+            port = ""
+        }
+    }
+
+    // Path and query.
+    let qpos = find_byte_between(t, auth_end, end, '?')
+    let path_end = qpos ?? end
+    let path_raw = if path_end > auth_end { t[auth_end..path_end].clone() } else { "" }
+    let path = trimmed_trailing_slashes(path_raw)
+    let query_raw = match qpos {
+        .Some(q) => if q + 1 < end { t[q + 1..end].clone() } else { "" },
+        .None => "",
+    }
+    let query = filter_query(query_raw)
+
+    let out = "${scheme}://${host}"
+    if !port.is_empty() { out.push(":${port}") }
+    if !path.is_empty() { out.push(path) }
+    if !query.is_empty() { out.push("?${query}") }
+    return .Some(out)
+}
+
+priv fn find_byte_between(s: str, from: u64, to: u64, ch: u8) -> Option<u64> {
+    let i = from
+    while i < to {
+        if s.byte(i) == ch { return .Some(i) }
+        i += 1
+    }
+    return .None
+}
+
+// ---------------------------------------------------------------------------
+// Normalization
+// ---------------------------------------------------------------------------
+
+/// Normalize a raw source item into a storable item. Invalid URLs return `None`.
+pub fn normalize_item(raw: RawItem, now: i64) -> Option<Item> {
+    let url = raw.url.trim().clone()
+    let .Some(canon) = canonical_url(url) else { return .None }
+    let title = clean_text(raw.title)
+    let summary = clean_text(raw.summary)
+    let author = clean_text(raw.author)
+    let tags = normalize_tags(raw.tags)
+    let topics = topics_for(tags.clone(), title, summary)
+    let src = clean_text(raw.source)
+    if src.is_empty() { return .None }
+    let ext = clean_text(raw.external_id)
+    let external_id = if ext.is_empty() { canon.clone() } else { ext }
+    let published = if raw.published_at > 0 { raw.published_at } else { now }
+    let engagement = if raw.engagement > 0 { raw.engagement } else { 0i64 }
+    let content = clean_body(raw.content_text)
+    let content_fetched = if content.is_empty() { 0i64 } else { now }
+    return .Some(Item {
+        id: 0,
+        source: src,
+        external_id,
+        url,
+        canonical_url: canon,
+        title,
+        summary,
+        author,
+        tags,
+        topics,
+        published_at: published,
+        fetched_at: now,
+        engagement,
+        content_text: content,
+        content_fetched_at: content_fetched,
+        ai_summary: "",
+        ai_provider: "",
+        ai_at: 0,
+        starred: false,
+        saved: false,
+        saved_path: "",
+        read: false,
+    })
+}
+
+/// Trim body text and drop NUL/C0 control bytes other than tab/newline.
+pub fn clean_body(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '\n' || b == '\t' {
+            out.push_byte(b)
+        } else if b == '\r' {
+            out.push_byte('\n')
+        } else if b < 0x20 || b == 0x7F {
+            // drop
+        } else {
+            out.push_byte(b)
+        }
+    }
+    let text = out.to_str() ?? ""
+    return text.trim().clone()
+}
+
+// ---------------------------------------------------------------------------
+// Date helpers
+// ---------------------------------------------------------------------------
+
+pub fn parse_iso_secs(s: str, fallback: i64) -> i64 {
+    let t = s.trim()
+    if t.is_empty() { return fallback }
+    let ts = try { std.time.parse_rfc3339(t)? } catch { _ => return fallback }
+    let secs = ts.ns / 1_000_000_000i64
+    if secs > 0 { secs } else { fallback }
+}
+
+pub fn utc_date_str(secs: i64) -> str {
+    let ts = std.time.Timestamp { ns: secs * 1_000_000_000i64 }
+    let dt = std.time.utc(ts)
+    return std.time.format_date(dt.date)
+}
+
+// ---------------------------------------------------------------------------
+// HTTP client helpers
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+struct SubprocessToken {
+    access_token: Option<str>,
+}
+
+pub fn github_token(env_token: str, child_env: Vec<str>) -> str needs { std.sys.Process } {
+    if !env_token.is_empty() { return env_token.clone() }
+    let cmd = std.sys.command("gh")
+    cmd.args.push("auth".clone())
+    cmd.args.push("token".clone())
+    cmd.env = .Some(child_env.clone())
+    std.sys.timeout(mut cmd, 5_000_000_000u64)
+    let out = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { .. } => return "",
+        std.sys.Nonzero { .. } => return "",
+    }
+    let tok = out.stdout.trim()
+    if tok.is_empty() { return "" }
+    return tok
+}
+
+priv fn add_header(move r: http.ClientRequest, name: str, value: str) -> Result<http.ClientRequest, FetchError> {
+    let req = try { r.with_header(name, value)? } catch { _ => return .Err(FetchError { message: "invalid request header: ${name}" }) }
+    return .Ok(req)
+}
+
+priv fn http_send_bytes(move req: http.ClientRequest, timeout_ms: u64, max_bytes: u64) -> Result<http.ClientResponse, FetchError> needs { http.Client } {
+    let req = req.with_timeout(http.ClientTimeout { connect_ms: timeout_ms, headers_ms: timeout_ms, total_ms: timeout_ms, idle_ms: timeout_ms })
+    let req = req.with_max_response_bytes(max_bytes)
+    let redirects = http.RedirectConfig { max_redirects: HTTP_MAX_REDIRECTS, strip_sensitive_cross_origin: true, allow_https_downgrade: false }
+    let resp = try { http.execute_with_redirects(req, redirects)? } catch { e => return .Err(FetchError { message: redact_url_secrets(http.ClientError.describe(e)) }) }
+    return .Ok(resp)
+}
+
+priv fn http_send(move req: http.ClientRequest, timeout_ms: u64) -> Result<http.ClientResponse, FetchError> needs { http.Client } {
+    return http_send_bytes(move req, timeout_ms, HTTP_MAX_BYTES)
+}
+
+/// GET a URL with the bloodnews User-Agent; `bearer`/`accept` are sent only when non-empty.
+pub fn http_get(url: str, bearer: str, accept: str, timeout_ms: u64) -> Result<http.ClientResponse, FetchError> needs { http.Client } {
+    return http_get_limited(url, bearer, accept, timeout_ms, HTTP_MAX_BYTES)
+}
+
+/// GET with an explicit response byte cap (images may exceed the HTML/text budget).
+pub fn http_get_limited(url: str, bearer: str, accept: str, timeout_ms: u64, max_bytes: u64) -> Result<http.ClientResponse, FetchError> needs { http.Client } {
+    let req = http.ClientRequest.get(url)
+    let req = add_header(move req, "User-Agent", USER_AGENT)?
+    let req = if accept.is_empty() { req } else { add_header(move req, "Accept", accept)? }
+    let req = if bearer.is_empty() { req } else { add_header(move req, "Authorization", "Bearer ${bearer}")? }
+    return http_send_bytes(move req, timeout_ms, max_bytes)
+}
+
+/// Form POST (used for the Reddit OAuth token exchange).
+pub fn http_post_form(url: str, authorization: str, content_type: str, body: str, timeout_ms: u64) -> Result<http.ClientResponse, FetchError> needs { http.Client } {
+    let req = http.ClientRequest.post(url)
+    let req = add_header(move req, "User-Agent", USER_AGENT)?
+    let req = if authorization.is_empty() { req } else { add_header(move req, "Authorization", authorization)? }
+    let req = add_header(move req, "Content-Type", content_type)?
+    let req = req.with_text_body(body)
+    return http_send(move req, timeout_ms)
+}
+
+pub fn response_text(resp: http.ClientResponse) -> Result<str, FetchError> {
+    let text = try { resp.text()? } catch { e => return .Err(FetchError { message: redact_url_secrets(http.ClientError.describe(e)) }) }
+    return .Ok(text)
+}
+
+pub fn response_json<T: std.Json>(resp: http.ClientResponse) -> Result<T, FetchError> {
+    let value = try { resp.json<T>()? } catch { e => return .Err(FetchError { message: redact_url_secrets(http.ClientError.describe(e)) }) }
+    return .Ok(value)
+}
+
+pub fn http_error_message(what: str, status: u16, resp: http.ClientResponse) -> str {
+    let body = match response_text(resp) { .Ok(t) => t, .Err(_) => "" }
+    let snip = snippet(redact_url_secrets(body), STATUS_SNIPPET_CHARS)
+    if snip.is_empty() {
+        return "${what}: HTTP ${status}"
+    }
+    return "${what}: HTTP ${status}: ${snip}"
+}
+
+// ---------------------------------------------------------------------------
+// Hacker News
+// ---------------------------------------------------------------------------
+
+priv const HN_FRONT_PAGE_URL: str = "https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage=30"
+priv const HN_RECENT_URL: str = "https://hn.algolia.com/api/v1/search_by_date?tags=story&hitsPerPage=30"
+
+@derive(std.Json)
+struct HnHit {
+    @std.Json(rename: "objectID")
+    object_id: str = "",
+    title: str = "",
+    url: Option<str>,
+    author: str = "",
+    points: i64 = 0,
+    num_comments: i64 = 0,
+    created_at_i: i64 = 0,
+    story_text: Option<str>,
+}
+
+@derive(std.Json)
+struct HnResponse {
+    hits: Option<Vec<HnHit>>,
+}
+
+priv fn hn_query(url: str, now: i64) -> Result<Vec<RawItem>, FetchError> needs { http.Client } {
+    let _ = now
+    let resp = http_get(url, "", "", HTTP_TIMEOUT_MS)?
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(FetchError { message: http_error_message("hackernews", resp.status, resp) })
+    }
+    let parsed = response_json<HnResponse>(resp)?
+    let hits = match parsed.hits {
+        .Some(v) => v,
+        .None => Vec.new<HnHit>(),
+    }
+    let out = Vec.with_capacity<RawItem>(hits.len())
+    for hit in move hits {
+        let permalink = "https://news.ycombinator.com/item?id=${hit.object_id}"
+        let url = match hit.url {
+            .Some(u) => if u.trim().is_empty() { permalink.clone() } else { u.clone() },
+            .None => permalink.clone(),
+        }
+        let content = match hit.story_text {
+            .Some(t) => extract_html_text_links(t.clone()),
+            .None => "",
+        }
+        let tags = Vec.with_capacity<str>(1u64)
+        tags.push("hackernews".clone())
+        out.push(RawItem {
+            source: "hackernews".clone(),
+            external_id: hit.object_id.clone(),
+            url,
+            title: hit.title.clone(),
+            summary: "",
+            author: hit.author.clone(),
+            tags,
+            published_at: hit.created_at_i,
+            engagement: hit.points + hit.num_comments,
+            content_text: content,
+        })
+    }
+    return .Ok(out)
+}
+
+pub fn run_hackernews(enabled: bool, now: i64) -> SourceOutcome needs { http.Client } {
+    let source = "hackernews"
+    if !enabled {
+        return SourceOutcome { source: source.clone(), ok: true, status: "hackernews disabled", items: Vec.new() }
+    }
+    let a = hn_query(HN_FRONT_PAGE_URL, now)
+    let b = hn_query(HN_RECENT_URL, now)
+    let items = Vec.new<RawItem>()
+    let seen = Map.new<str, bool>()
+    let err_a: str = ""
+    let err_b: str = ""
+    match a {
+        .Ok(xs) => for x in move xs {
+            if !seen.contains(x.external_id) {
+                seen.insert(x.external_id.clone(), true)
+                items.push(x)
+            }
+        },
+        .Err(e) => { err_a = e.message },
+    }
+    match b {
+        .Ok(xs) => for x in move xs {
+            if !seen.contains(x.external_id) {
+                seen.insert(x.external_id.clone(), true)
+                items.push(x)
+            }
+        },
+        .Err(e) => { err_b = e.message },
+    }
+    if !err_a.is_empty() && !err_b.is_empty() {
+        return SourceOutcome { source: source.clone(), ok: false, status: "${err_a}; ${err_b}", items }
+    }
+    if !err_a.is_empty() || !err_b.is_empty() {
+        let err = if !err_a.is_empty() { err_a } else { err_b }
+        return SourceOutcome { source: source.clone(), ok: false, status: "${err} (hackernews: ${items.len()} items)", items }
+    }
+    return SourceOutcome { source: source.clone(), ok: true, status: "hackernews: ${items.len()} items", items }
+}
+
+// ---------------------------------------------------------------------------
+// Dev.to
+// ---------------------------------------------------------------------------
+
+priv const DEVTO_URL: str = "https://dev.to/api/articles?top=1&per_page=50"
+
+@derive(std.Json)
+struct DevUser {
+    name: str = "",
+}
+
+@derive(std.Json)
+struct DevArticle {
+    id: u64,
+    title: str = "",
+    description: Option<str>,
+    url: str = "",
+    user: Option<DevUser>,
+    tag_list: Option<Vec<str>>,
+    positive_reactions_count: i64 = 0,
+    comments_count: i64 = 0,
+    published_at: str = "",
+}
+
+pub fn run_devto(enabled: bool, now: i64) -> SourceOutcome needs { http.Client } {
+    let source = "devto"
+    if !enabled {
+        return SourceOutcome { source: source.clone(), ok: true, status: "devto disabled", items: Vec.new() }
+    }
+    let resp = match http_get(DEVTO_URL, "", "", HTTP_TIMEOUT_MS) {
+        .Ok(r) => r,
+        .Err(e) => return SourceOutcome { source: source.clone(), ok: false, status: "devto: ${e.message}", items: Vec.new() },
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        return SourceOutcome { source: source.clone(), ok: false, status: http_error_message("devto", resp.status, resp), items: Vec.new() }
+    }
+    let list = match response_json<Vec<DevArticle>>(resp) {
+        .Ok(v) => v,
+        .Err(e) => return SourceOutcome { source: source.clone(), ok: false, status: "devto: bad JSON: ${e.message}", items: Vec.new() },
+    }
+    let items = Vec.with_capacity<RawItem>(list.len())
+    for a in move list {
+        let author = match a.user {
+            .Some(u) => u.name.clone(),
+            .None => "",
+        }
+        let tags = Vec.with_capacity<str>(4u64)
+        match a.tag_list {
+            .Some(ts) => for t in move ts {
+                tags.push(t)
+            },
+            .None => (),
+        }
+        tags.push("devto".clone())
+        let summary = match a.description {
+            .Some(d) => d,
+            .None => "",
+        }
+        items.push(RawItem {
+            source: source.clone(),
+            external_id: "${a.id}",
+            url: a.url.clone(),
+            title: a.title.clone(),
+            summary,
+            author,
+            tags,
+            published_at: parse_iso_secs(a.published_at, now),
+            engagement: a.positive_reactions_count + a.comments_count,
+            content_text: "",
+        })
+    }
+    return SourceOutcome { source: source.clone(), ok: true, status: "devto: ${items.len()} items", items }
+}
+
+// ---------------------------------------------------------------------------
+// GitHub
+// ---------------------------------------------------------------------------
+
+@derive(std.Json)
+struct GhOwner {
+    login: str = "",
+}
+
+@derive(std.Json)
+struct GhRepo {
+    id: u64 = 0,
+    full_name: str = "",
+    html_url: str = "",
+    description: Option<str>,
+    owner: Option<GhOwner>,
+    topics: Option<Vec<str>>,
+    stargazers_count: i64 = 0,
+    created_at: str = "",
+}
+
+@derive(std.Json)
+struct GhSearch {
+    items: Option<Vec<GhRepo>>,
+}
+
+priv fn github_query(url: str, token: str, now: i64) -> Result<Vec<RawItem>, FetchError> needs { http.Client } {
+    let resp = http_get(url, token, "application/vnd.github+json", HTTP_TIMEOUT_MS)?
+    if resp.status == 403 || resp.status == 429 {
+        let body = match response_text(resp) { .Ok(t) => t, .Err(_) => "" }
+        let snip = snippet(body, STATUS_SNIPPET_CHARS)
+        if snip.is_empty() {
+            return .Err(FetchError { message: "GitHub rate limited (HTTP ${resp.status})" })
+        }
+        return .Err(FetchError { message: "GitHub rate limited (HTTP ${resp.status}): ${snip}" })
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(FetchError { message: http_error_message("GitHub search failed", resp.status, resp) })
+    }
+    let parsed = response_json<GhSearch>(resp)?
+    let repos = match parsed.items {
+        .Some(v) => v,
+        .None => Vec.new<GhRepo>(),
+    }
+    let out = Vec.with_capacity<RawItem>(repos.len())
+    for r in move repos {
+        let author = match r.owner {
+            .Some(o) => o.login.clone(),
+            .None => "",
+        }
+        let tags = Vec.with_capacity<str>(8u64)
+        match r.topics {
+            .Some(ts) => for t in move ts {
+                tags.push(t)
+            },
+            .None => (),
+        }
+        tags.push("github".clone())
+        let summary = match r.description {
+            .Some(d) => d,
+            .None => "",
+        }
+        out.push(RawItem {
+            source: "github".clone(),
+            external_id: r.full_name.clone(),
+            url: r.html_url.clone(),
+            title: r.full_name.clone(),
+            summary,
+            author,
+            tags,
+            published_at: parse_iso_secs(r.created_at, now),
+            engagement: r.stargazers_count,
+            content_text: "",
+        })
+    }
+    return .Ok(out)
+}
+
+pub fn run_github(enabled: bool, token: str, queries: Vec<str>, now: i64) -> SourceOutcome needs { http.Client } {
+    let source = "github"
+    if !enabled {
+        return SourceOutcome { source: source.clone(), ok: true, status: "github disabled", items: Vec.new() }
+    }
+    let date7 = utc_date_str(now - 7i64 * 86400i64)
+    let items = Vec.new<RawItem>()
+    let seen = Map.new<str, bool>()
+    let succeeded = 0u64
+    let first_err: str = ""
+    let first_err_rate = false
+    for q in queries {
+        let q2 = std.text.replace(q, "{7d}", date7)
+        let enc = ""
+        std.url.encode_component(mut enc, q2)
+        let url = "https://api.github.com/search/repositories?q=${enc}&sort=stars&order=desc&per_page=30"
+        match github_query(url, token, now) {
+            .Ok(repos) => {
+                succeeded += 1
+                for r in move repos {
+                    if !seen.contains(r.external_id) {
+                        seen.insert(r.external_id.clone(), true)
+                        items.push(r)
+                    }
+                }
+            },
+            .Err(e) => {
+                if first_err.is_empty() {
+                    first_err = e.message
+                    first_err_rate = true
+                }
+            },
+        }
+    }
+    if succeeded == 0u64 {
+        if first_err.is_empty() {
+            return SourceOutcome { source: source.clone(), ok: true, status: "github: 0 items", items }
+        }
+        return SourceOutcome { source: source.clone(), ok: false, status: first_err, items }
+    }
+    if !first_err.is_empty() {
+        return SourceOutcome { source: source.clone(), ok: false, status: first_err, items }
+    }
+    return SourceOutcome { source: source.clone(), ok: true, status: "github: ${items.len()} items", items }
+}
+
+// ---------------------------------------------------------------------------
+// daily.dev
+// ---------------------------------------------------------------------------
+
+priv const DAILYDEV_URL: str = "https://api.daily.dev/public/v1/feeds/popular?limit=50"
+
+@derive(std.Json)
+struct DailyAuthor {
+    name: Option<str>,
+}
+
+@derive(std.Json)
+struct DailySource {
+    name: Option<str>,
+}
+
+@derive(std.Json)
+struct DailyItem {
+    id: str = "",
+    title: str = "",
+    summary: Option<str>,
+    url: str = "",
+    author: Option<DailyAuthor>,
+    tags: Option<Vec<str>>,
+    @std.Json(rename: "numUpvotes")
+    num_upvotes: i64 = 0,
+    @std.Json(rename: "numComments")
+    num_comments: i64 = 0,
+    @std.Json(rename: "publishedAt")
+    published_at: str = "",
+    source: Option<DailySource>,
+}
+
+pub fn run_dailydev(enabled: bool, token: str, now: i64) -> SourceOutcome needs { http.Client } {
+    let source = "dailydev"
+    if !enabled {
+        return SourceOutcome { source: source.clone(), ok: true, status: "daily.dev disabled", items: Vec.new() }
+    }
+    if token.is_empty() {
+        return SourceOutcome { source: source.clone(), ok: true, status: "daily.dev skipped: set DAILY_DEV_TOKEN", items: Vec.new() }
+    }
+    let resp = match http_get(DAILYDEV_URL, token, "", HTTP_TIMEOUT_MS) {
+        .Ok(r) => r,
+        .Err(e) => return SourceOutcome { source: source.clone(), ok: false, status: "daily.dev: ${e.message}", items: Vec.new() },
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        return SourceOutcome { source: source.clone(), ok: false, status: http_error_message("daily.dev", resp.status, resp), items: Vec.new() }
+    }
+    let list = match response_json<Vec<DailyItem>>(resp) {
+        .Ok(v) => v,
+        .Err(e) => return SourceOutcome { source: source.clone(), ok: false, status: "daily.dev: bad JSON: ${e.message}", items: Vec.new() },
+    }
+    let items = Vec.with_capacity<RawItem>(list.len())
+    for a in move list {
+        let author = match a.author {
+            .Some(au) => match au.name {
+                .Some(n) => n,
+                .None => "",
+            },
+            .None => "",
+        }
+        let tags = Vec.with_capacity<str>(4u64)
+        match a.tags {
+            .Some(ts) => for t in move ts {
+                tags.push(t)
+            },
+            .None => (),
+        }
+        tags.push("dailydev".clone())
+        match a.source {
+            .Some(s) => match s.name {
+                .Some(n) => if !n.trim().is_empty() { tags.push(n) },
+                .None => (),
+            },
+            .None => (),
+        }
+        let summary = match a.summary {
+            .Some(s) => s,
+            .None => "",
+        }
+        items.push(RawItem {
+            source: source.clone(),
+            external_id: a.id.clone(),
+            url: a.url.clone(),
+            title: a.title.clone(),
+            summary,
+            author,
+            tags,
+            published_at: parse_iso_secs(a.published_at, now),
+            engagement: a.num_upvotes + a.num_comments,
+            content_text: "",
+        })
+    }
+    return SourceOutcome { source: source.clone(), ok: true, status: "daily.dev: ${items.len()} items", items }
+}
+
+// ---------------------------------------------------------------------------
+// Refresh orchestration
+// ---------------------------------------------------------------------------
+
+/// Run every enabled source concurrently, then merge items, statuses and cursor updates.
+pub fn refresh_all(cfg: Config, secrets: ApiSecrets, now: i64, cursors: Vec<CursorEntry>, child_env: Vec<str>) -> RefreshOutcome needs { http.Client, std.sys.Process, std.tasks.Tasks, std.sys.Clock } {
+    let gh_token = if cfg.github { github_token(secrets.github_token, child_env) } else { "".clone() }
+    let daily_token = secrets.dailydev_token.clone()
+    let reddit_id = secrets.reddit_id.clone()
+    let reddit_secret = secrets.reddit_secret.clone()
+    let en_hn = cfg.hackernews
+    let en_devto = cfg.devto
+    let en_github = cfg.github
+    let en_daily = cfg.dailydev
+    let en_reddit = cfg.reddit
+    let en_rss = cfg.rss
+    let en_x = cfg.x.enabled
+    let x_cfg = cfg.x.clone()
+    let x_token = secrets.x_bearer_token.clone()
+    let queries = cfg.github_queries.clone()
+    let subs = cfg.reddit_subreddits.clone()
+    let feeds = cfg.rss_feeds.clone()
+    let outcomes = Vec.with_capacity<SourceOutcome>(7u64)
+    scope {
+        let t_hn = fork { run_hackernews(en_hn, now) }
+        let t_devto = fork { run_devto(en_devto, now) }
+        let t_github = fork { run_github(en_github, gh_token, queries, now) }
+        let t_daily = fork { run_dailydev(en_daily, daily_token, now) }
+        let t_reddit = fork { run_reddit(en_reddit, subs, reddit_id, reddit_secret, now) }
+        let t_rss = fork { run_rss(en_rss, feeds, now) }
+        let t_x = fork { run_x(en_x, x_cfg, x_token, cursors, now) }
+        outcomes.push(t_hn.join_ok())
+        outcomes.push(t_devto.join_ok())
+        outcomes.push(t_github.join_ok())
+        outcomes.push(t_daily.join_ok())
+        outcomes.push(t_reddit.join_ok())
+        outcomes.push(t_rss.join_ok())
+        outcomes.push(t_x.join_ok())
+    }
+    let result = RefreshOutcome { items: Vec.new<RawItem>(), statuses: Vec.with_capacity<SourceStatus>(7u64), cursors: Vec.new<CursorEntry>() }
+    for o in move outcomes {
+        let status = if o.status.is_empty() { "${o.source}: ${o.items.len()} items" } else { o.status.clone() }
+        result.statuses.push(SourceStatus { source: o.source.clone(), ok: o.ok, message: status })
+        for it in move o.items {
+            result.items.push(it)
+        }
+        for c in move o.cursors {
+            result.cursors.push(c)
+        }
+    }
+    return result
+}

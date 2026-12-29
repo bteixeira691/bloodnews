@@ -1,0 +1,686 @@
+namespace bloodnews
+
+pub const HTML_TEXT_CAP_CHARS: u64 = 60_000
+pub const MIN_FULLTEXT_CHARS: u64 = 200
+pub const ARTICLE_TIMEOUT_MS: u64 = 10_000
+
+/// Result carrying only a human-readable failure message.
+pub struct ArticleError {
+    pub message: str = "",
+}
+
+priv fn is_ascii_alpha_b(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+priv fn is_ascii_alnum_b(b: u8) -> bool {
+    is_ascii_alpha_b(b) || (b >= '0' && b <= '9')
+}
+
+priv fn is_space_b(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 0x0B || b == 0x0C
+}
+
+priv fn lower_ascii_range(s: str, from: u64, to: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(to - from)
+    let i = from
+    while i < to {
+        let b = s.byte(i)
+        if b >= 'A' && b <= 'Z' {
+            out.push_byte(b + 32)
+        } else {
+            out.push_byte(b)
+        }
+        i += 1
+    }
+    return out.to_str() ?? ""
+}
+
+/// ASCII case-insensitive substring search over a `str`, bounded by `limit`.
+priv fn find_ci(hay: str, from: u64, limit: u64, needle: str) -> u64 {
+    if needle.is_empty() { return from }
+    let i = from
+    while i + needle.len() <= limit {
+        let j = 0u64
+        let hit = true
+        while j < needle.len() {
+            let a = hay.byte(i + j)
+            let b = needle.byte(j)
+            let al = if a >= 'A' && a <= 'Z' { a + 32 } else { a }
+            let bl = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+            if al != bl {
+                hit = false
+                break
+            }
+            j += 1
+        }
+        if hit { return i }
+        i += 1
+    }
+    return limit
+}
+
+/// Lowercased ASCII tag name starting at `start` (letters, digits); empty when none.
+priv fn tag_name_at(s: str, start: u64) -> str {
+    let end = start
+    while end < s.len() {
+        if !is_ascii_alnum_b(s.byte(end)) { break }
+        end += 1
+    }
+    if end == start { return "" }
+    return lower_ascii_range(s, start, end)
+}
+
+priv fn is_skip_tag(name: str) -> bool {
+    name == "script" || name == "style" || name == "noscript" || name == "svg" || name == "nav" || name == "footer" || name == "header" || name == "form" || name == "aside" || name == "template" || name == "iframe" || name == "canvas" || name == "object" || name == "embed" || name == "button" || name == "select" || name == "input" || name == "textarea" || name == "head" || name == "title" || name == "dialog" || name.ends_with("button")
+}
+
+priv fn is_raw_text_tag(name: str) -> bool {
+    name == "script" || name == "style" || name == "textarea" || name == "title" || name == "noscript"
+}
+
+priv fn is_void_tag(name: str) -> bool {
+    name == "area" || name == "base" || name == "br" || name == "col" || name == "embed" || name == "hr" || name == "img" || name == "input" || name == "link" || name == "meta" || name == "param" || name == "source" || name == "track" || name == "wbr"
+}
+
+priv fn is_block_tag(name: str) -> bool {
+    name == "p" || name == "br" || name == "div" || name == "li" || name == "h1" || name == "h2" || name == "h3" || name == "h4" || name == "h5" || name == "h6" || name == "blockquote" || name == "pre" || name == "tr" || name == "article" || name == "main" || name == "section" || name == "figure" || name == "figcaption"
+}
+
+/// Index just past the closing `>` of a tag whose content starts at `from`, honoring quotes.
+priv fn tag_end_after(s: str, from: u64) -> u64 {
+    let i = from
+    let quote = 0u8
+    while i < s.len() {
+        let b = s.byte(i)
+        if quote != 0 {
+            if b == quote { quote = 0 }
+        } else if b == '"' || b == '\'' {
+            quote = b
+        } else if b == '>' {
+            return i + 1
+        }
+        i += 1
+    }
+    return s.len()
+}
+
+/// Find the end of the closing tag `</name ...>` starting at `from`; returns index after `>`.
+priv fn skip_to_close_tag(s: str, from: u64, name: str) -> u64 {
+    let needle = "</${name}"
+    let n = s.len()
+    let i = from
+    while i < n {
+        let hit = find_ci(s, i, n, needle)
+        if hit >= n { return n }
+        let after = hit + needle.len()
+        if after >= n || s.byte(after) == '>' || s.byte(after) == '/' || is_space_b(s.byte(after)) {
+            return tag_end_after(s, after)
+        }
+        i = hit + 1
+    }
+    return n
+}
+
+priv const READABLE_MIN_CANDIDATE_CHARS: u64 = 1500
+
+struct HtmlRegion {
+    start: u64 = 0,
+    end: u64 = 0,
+    inner_len: u64 = 0,
+    found: bool = false,
+}
+
+priv fn find_lt_byte(s: str, from: u64, limit: u64, b: u8) -> u64 {
+    let i = from
+    while i < limit {
+        if s.byte(i) == b { return i }
+        i += 1
+    }
+    return limit
+}
+
+priv fn tag_is_self_closing(s: str, tag_start: u64, tag_end: u64) -> bool {
+    if tag_end <= tag_start + 1 { return false }
+    let k = tag_end - 2
+    while k > tag_start && is_space_b(s.byte(k)) { k -= 1 }
+    return s.byte(k) == '/'
+}
+
+/// Index just past the closing tag matching an element whose content starts at `from`.
+/// Handles nested same-name elements, comments, quotes, void and raw-text tags.
+priv fn match_element_end(src: str, from: u64, name: str) -> u64 {
+    if is_void_tag(name) { return from }
+    if is_raw_text_tag(name) { return skip_to_close_tag(src, from, name) }
+    let n = src.len()
+    let depth = 1u64
+    let i = from
+    while i < n {
+        let lt = find_lt_byte(src, i, n, '<')
+        if lt >= n { return n }
+        if lt + 3 < n && src.byte(lt + 1) == '!' && src.byte(lt + 2) == '-' && src.byte(lt + 3) == '-' {
+            let close = find_ci(src, lt + 4, n, "-->")
+            if close >= n { return n }
+            i = close + 3
+            continue
+        }
+        if lt + 1 < n && (src.byte(lt + 1) == '!' || src.byte(lt + 1) == '?') {
+            i = tag_end_after(src, lt + 1)
+            continue
+        }
+        let closing = lt + 1 < n && src.byte(lt + 1) == '/'
+        let name_start = if closing { lt + 2 } else { lt + 1 }
+        if name_start >= n || !is_ascii_alpha_b(src.byte(name_start)) {
+            i = lt + 1
+            continue
+        }
+        let child = tag_name_at(src, name_start)
+        let tag_end = tag_end_after(src, name_start + child.len())
+        if closing {
+            if child == name {
+                depth -= 1
+                if depth == 0 { return tag_end }
+            }
+            i = tag_end
+            continue
+        }
+        if is_raw_text_tag(child) {
+            i = skip_to_close_tag(src, tag_end, child)
+            continue
+        }
+        if child == name && !is_void_tag(child) && !tag_is_self_closing(src, lt, tag_end) {
+            depth += 1
+        }
+        i = tag_end
+    }
+    return n
+}
+
+/// Case-insensitive attribute-name presence check (covers boolean attributes like `hidden`).
+priv fn tag_has_attr(tag: str, attr: str) -> bool {
+    let n = tag.len()
+    let w = attr.len()
+    if w == 0 { return false }
+    let i = 0u64
+    while i + w <= n {
+        let boundary = i == 0 || is_space_b(tag.byte(i - 1)) || tag.byte(i - 1) == '<'
+        if boundary {
+            let j = 0u64
+            let hit = true
+            while j < w {
+                let a = tag.byte(i + j)
+                let al = if a >= 'A' && a <= 'Z' { a + 32 } else { a }
+                if al != attr.byte(j) { hit = false; break }
+                j += 1
+            }
+            if hit {
+                if i + w == n { return true }
+                let after = tag.byte(i + w)
+                if is_space_b(after) || after == '=' || after == '>' || after == '/' { return true }
+            }
+        }
+        i += 1
+    }
+    return false
+}
+
+priv fn opening_tag_lower_attr(tag: str, attr: str) -> str {
+    let raw = extract_tag_attr(tag, attr)
+    let lower = std.text.lower(raw)
+    return lower.trim().clone()
+}
+
+priv fn whitespace_token_contains(hay: str, token: str) -> bool {
+    let n = hay.len()
+    let m = token.len()
+    if m == 0 || m > n { return false }
+    let i = 0u64
+    while i + m <= n {
+        let j = 0u64
+        let hit = true
+        while j < m {
+            if hay.byte(i + j) != token.byte(j) { hit = false; break }
+            j += 1
+        }
+        if hit {
+            let left_ok = i == 0 || is_space_b(hay.byte(i - 1))
+            let right_ok = i + m == n || is_space_b(hay.byte(i + m))
+            if left_ok && right_ok { return true }
+        }
+        i += 1
+    }
+    return false
+}
+
+priv fn is_content_hint_value(lv: str) -> bool {
+    return whitespace_token_contains(lv, "blog-detail-content") || whitespace_token_contains(lv, "article-body") || whitespace_token_contains(lv, "article-content") || whitespace_token_contains(lv, "post-content") || whitespace_token_contains(lv, "entry-content") || whitespace_token_contains(lv, "story-body") || whitespace_token_contains(lv, "rich-text") || whitespace_token_contains(lv, "markdown-body") || whitespace_token_contains(lv, "content-body")
+}
+
+priv fn opening_tag_has_content_hint(tag: str) -> bool {
+    let cls = opening_tag_lower_attr(tag, "class")
+    if !cls.is_empty() && is_content_hint_value(cls) { return true }
+    let idv = opening_tag_lower_attr(tag, "id")
+    if !idv.is_empty() && is_content_hint_value(idv) { return true }
+    return false
+}
+
+priv fn is_container_tag_name(name: str) -> bool {
+    return name == "div" || name == "section" || name == "body" || name == "td"
+}
+
+priv fn tag_role_is_chrome(role: str) -> bool {
+    return role == "navigation" || role == "banner" || role == "contentinfo" || role == "complementary" || role == "dialog" || role == "alert" || role == "alertdialog" || role == "menu" || role == "menubar" || role == "search" || role == "toolbar"
+}
+
+priv fn aria_label_is_chrome(label: str) -> bool {
+    if label.is_empty() { return false }
+    return label.contains("menu") || label.contains("login") || label.contains("log in") || label.contains("navigation") || label.contains("footer") || label.contains("search") || label.contains("share") || label.contains("cookie") || label.contains("breadcrumb") || label.contains("related") || label.contains("subscribe") || label.contains("newsletter") || label.contains("social")
+}
+
+priv fn chrome_token_skip(tok: str) -> bool {
+    return tok == "nav" || tok == "navs" || tok == "navbar" || tok == "navigation" || tok == "menu" || tok == "menus" || tok == "menubar" || tok == "login" || tok == "signin" || tok == "signout" || tok == "logout" || tok == "cookie" || tok == "cookies" || tok == "consent" || tok == "breadcrumb" || tok == "breadcrumbs" || tok == "sidebar" || tok == "social" || tok == "socials" || tok == "share" || tok == "sharing" || tok == "related" || tok == "recommended" || tok == "recommendations" || tok == "promo" || tok == "promotion" || tok == "banner" || tok == "banners" || tok == "popup" || tok == "popups" || tok == "modal" || tok == "modals" || tok == "overlay" || tok == "overlays" || tok == "toolbar" || tok == "dropdown" || tok == "dropdowns" || tok == "search" || tok == "newsletter" || tok == "newsletters" || tok == "subscribe" || tok == "advert" || tok == "adverts" || tok == "advertisement" || tok == "advertisements" || tok == "adslot" || tok == "ads" || tok == "ad" || tok == "masthead" || tok == "offcanvas" || tok == "accessibility" || tok == "utility" || tok == "skip"
+}
+
+priv fn chrome_value_matches(lv: str) -> bool {
+    if lv.contains("site-header") || lv.contains("global-header") || lv.contains("main-header") || lv.contains("page-header") || lv.contains("top-header") || lv.contains("center-header") || lv.contains("apolloteaser") || lv.contains("daily-spark__actions") || lv.contains("blog-detail-info") || lv.contains("header-nav") || lv.contains("site-footer") || lv.contains("global-footer") || lv.contains("page-footer") || lv.contains("did-you-miss") || lv.contains("explore-more") || lv.contains("skip-link") || lv.contains("skip-to-content") || lv.contains("ad-slot") || lv.contains("language-selector") || lv.contains("sign-in") || lv.contains("signin") || lv.contains("log-in") || lv.contains("login") || lv.contains("logout") || lv.contains("cookie") || lv.contains("consent") || lv.contains("breadcrumb") || lv.contains("sidebar") || lv.contains("newsletter") || lv.contains("subscribe") || lv.contains("popup") || lv.contains("modal") || lv.contains("overlay") || lv.contains("banner") || lv.contains("promo") || lv.contains("advert") || lv.contains("toolbar") || lv.contains("dropdown") || lv.contains("masthead") || lv.contains("offcanvas") || lv.contains("accessibility") || lv.contains("navigation") || lv.contains("navbar") {
+        return true
+    }
+    let token_start = 0u64
+    let in_token = false
+    let has_footer = false
+    let has_header = false
+    let article_like = false
+    let header_scope = false
+    let i = 0u64
+    while i <= lv.len() {
+        let sep = i == lv.len() || !is_ascii_alnum_b(lv.byte(i))
+        if sep {
+            if in_token {
+                let tok = lv[token_start..i]
+                if chrome_token_skip(tok) { return true }
+                if tok == "footer" { has_footer = true }
+                if tok == "header" { has_header = true }
+                if tok == "article" || tok == "post" || tok == "entry" { article_like = true }
+                if tok == "site" || tok == "global" || tok == "main" || tok == "page" || tok == "top" || tok == "sticky" || tok == "nav" || tok == "navbar" { header_scope = true }
+                in_token = false
+            }
+        } else if !in_token {
+            token_start = i
+            in_token = true
+        }
+        i += 1
+    }
+    if has_footer && !article_like { return true }
+    if has_header && header_scope { return true }
+    return false
+}
+
+/// True when an opening tag is site chrome (semantic role, aria/hidden, or chrome class/id).
+priv fn tag_is_chrome(tag: str) -> bool {
+    let role = opening_tag_lower_attr(tag, "role")
+    if tag_role_is_chrome(role) { return true }
+    let aria_label = opening_tag_lower_attr(tag, "aria-label")
+    if aria_label_is_chrome(aria_label) { return true }
+    let aria_hidden = opening_tag_lower_attr(tag, "aria-hidden")
+    if aria_hidden == "true" { return true }
+    if tag_has_attr(tag, "hidden") { return true }
+    let cls = opening_tag_lower_attr(tag, "class")
+    if !cls.is_empty() && !is_content_hint_value(cls) && chrome_value_matches(cls) { return true }
+    let idv = opening_tag_lower_attr(tag, "id")
+    if !idv.is_empty() && !is_content_hint_value(idv) && chrome_value_matches(idv) { return true }
+    return false
+}
+
+fn select_content_region(src: str) -> HtmlRegion {
+    let n = src.len()
+    let best_article = HtmlRegion {}
+    let best_main = HtmlRegion {}
+    let best_hint = HtmlRegion {}
+    let i = 0u64
+    while i < n {
+        let lt = find_lt_byte(src, i, n, '<')
+        if lt >= n { break }
+        if lt + 3 < n && src.byte(lt + 1) == '!' && src.byte(lt + 2) == '-' && src.byte(lt + 3) == '-' {
+            let close = find_ci(src, lt + 4, n, "-->")
+            if close >= n { break }
+            i = close + 3
+            continue
+        }
+        if lt + 1 < n && (src.byte(lt + 1) == '!' || src.byte(lt + 1) == '?') {
+            i = tag_end_after(src, lt + 1)
+            continue
+        }
+        let closing = lt + 1 < n && src.byte(lt + 1) == '/'
+        let name_start = if closing { lt + 2 } else { lt + 1 }
+        if closing || name_start >= n || !is_ascii_alpha_b(src.byte(name_start)) {
+            i = lt + 1
+            continue
+        }
+        let name = tag_name_at(src, name_start)
+        let tag_end = tag_end_after(src, name_start + name.len())
+        let self_closing = tag_is_self_closing(src, lt, tag_end)
+        let tag_text = src[lt..tag_end]
+        let is_article = name == "article" && !self_closing
+        let is_main = name == "main" && !self_closing
+        let is_hint = !self_closing && !is_void_tag(name) && (is_container_tag_name(name) || name == "article" || name == "main") && opening_tag_has_content_hint(tag_text)
+        if is_article || is_main || is_hint {
+            let end = match_element_end(src, tag_end, name)
+            let inner_len = if end > tag_end { end - tag_end } else { 0 }
+            if is_article {
+                if !best_article.found || inner_len > best_article.inner_len {
+                    best_article = HtmlRegion { start: lt, end: end, inner_len: inner_len, found: true }
+                }
+            } else if is_main {
+                if !best_main.found || inner_len > best_main.inner_len {
+                    best_main = HtmlRegion { start: lt, end: end, inner_len: inner_len, found: true }
+                }
+            } else {
+                if !best_hint.found || inner_len > best_hint.inner_len {
+                    best_hint = HtmlRegion { start: lt, end: end, inner_len: inner_len, found: true }
+                }
+            }
+            i = if end > lt { end } else { tag_end }
+            continue
+        }
+        if is_skip_tag(name) {
+            if self_closing || is_void_tag(name) {
+                i = tag_end
+            } else if is_raw_text_tag(name) {
+                i = skip_to_close_tag(src, tag_end, name)
+            } else {
+                i = match_element_end(src, tag_end, name)
+            }
+            continue
+        }
+        i = tag_end
+    }
+    let primary = if best_article.found && (!best_main.found || best_article.inner_len >= best_main.inner_len) { best_article } else { best_main }
+    if primary.found && primary.inner_len >= READABLE_MIN_CANDIDATE_CHARS { return primary }
+    if best_hint.found && (!primary.found || best_hint.inner_len > primary.inner_len) && best_hint.inner_len > 0 {
+        return best_hint
+    }
+    if primary.found && primary.inner_len > 0 { return primary }
+    return HtmlRegion {}
+}
+/// Strip HTML to readable text: drops scripts/styles/chrome, keeps paragraph breaks,
+/// decodes entities, collapses spaces, caps at 60,000 chars on a UTF-8 boundary.
+fn extract_is_web_link(url: str) -> bool {
+    let l = lower_ascii_range(url, 0u64, url.len())
+    return l.starts_with("http://") || l.starts_with("https://") || l.starts_with("mailto:")
+}
+
+fn extract_tag_attr(tag: str, attr: str) -> str {
+    let n = tag.len()
+    let w = attr.len()
+    if w == 0 { return "" }
+    let i = 0u64
+    while i + w <= n {
+        let boundary = i == 0 || is_space_b(tag.byte(i - 1)) || tag.byte(i - 1) == '<'
+        if boundary {
+            let j = 0u64
+            let hit = true
+            while j < w {
+                let a = tag.byte(i + j)
+                let al = if a >= 'A' && a <= 'Z' { a + 32 } else { a }
+                if al != attr.byte(j) { hit = false; break }
+                j += 1
+            }
+            if hit {
+                let k = i + w
+                while k < n && is_space_b(tag.byte(k)) { k += 1 }
+                if k < n && tag.byte(k) == '=' {
+                    k += 1
+                    while k < n && is_space_b(tag.byte(k)) { k += 1 }
+                    if k >= n { return "" }
+                    let q = tag.byte(k)
+                    if q == '"' || q == '\'' {
+                        k += 1
+                        let start = k
+                        while k < n && tag.byte(k) != q { k += 1 }
+                        return tag[start..k].clone()
+                    }
+                    let start = k
+                    while k < n && !is_space_b(tag.byte(k)) && tag.byte(k) != '>' { k += 1 }
+                    return tag[start..k].clone()
+                }
+            }
+        }
+        i += 1
+    }
+    return ""
+}
+
+pub fn extract_html_text(src: str) -> str {
+    return extract_html_text_impl(src, false)
+}
+
+/// Like extract_html_text, but keeps external hyperlinks visible as `label (url)`.
+pub fn extract_html_text_links(src: str) -> str {
+    return extract_html_text_impl(src, true)
+}
+
+fn extract_html_text_impl(src: str, keep_links: bool) -> str {
+    let chosen = select_content_region(src)
+    let body = if chosen.found { src[chosen.start..chosen.end] } else { src }
+    return extract_stream_text(body, keep_links)
+}
+
+fn extract_stream_text(src: str, keep_links: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(src.len())
+    let n = src.len()
+    let i = 0u64
+    let anchor_href = ""
+    let anchor_start = 0u64
+    while i < n {
+        let b = src.byte(i)
+        if b == '<' {
+            // Comment
+            if i + 3 < n && src.byte(i + 1) == '!' && src.byte(i + 2) == '-' && src.byte(i + 3) == '-' {
+                let close = find_ci(src, i + 4, n, "-->")
+                if close >= n {
+                    i = n
+                } else {
+                    i = close + 3
+                }
+                continue
+            }
+            // Doctype / PI / CDATA: skip to '>'
+            if i + 1 < n && (src.byte(i + 1) == '!' || src.byte(i + 1) == '?') {
+                i = tag_end_after(src, i + 1)
+                continue
+            }
+            let closing = i + 1 < n && src.byte(i + 1) == '/'
+            let name_start = if closing { i + 2 } else { i + 1 }
+            if name_start < n && is_ascii_alpha_b(src.byte(name_start)) {
+                let name = tag_name_at(src, name_start)
+                let tag_end = tag_end_after(src, name_start + name.len())
+                if !closing {
+                    if is_skip_tag(name) || tag_is_chrome(src[i..tag_end]) {
+                        if is_void_tag(name) || tag_is_self_closing(src, i, tag_end) {
+                            i = tag_end
+                        } else {
+                            i = match_element_end(src, tag_end, name)
+                        }
+                        continue
+                    }
+                }
+                if name == "a" {
+                    if closing {
+                        if keep_links && !anchor_href.is_empty() {
+                            let seg_view = out.view_of()[anchor_start..out.len()]
+                            let seg_raw = std.text.from_utf8_lossy(seg_view)
+                            let seg_text = html.decode_entities(seg_raw).trim().clone()
+                            let href_show = html.decode_entities(anchor_href.clone()).trim().clone()
+                            if !seg_text.is_empty() && seg_text != href_show {
+                                out.push_byte(' ')
+                                out.push_byte('(')
+                                out.push_str(href_show.clone())
+                                out.push_byte(')')
+                            }
+                        }
+                        anchor_href = ""
+                        anchor_start = 0u64
+                    } else if keep_links {
+                        let href = extract_tag_attr(src[i..tag_end], "href")
+                        let hv = href.trim().clone()
+                        if !hv.is_empty() && extract_is_web_link(hv) {
+                            anchor_href = hv.trim().clone()
+                            anchor_start = out.len()
+                        } else {
+                            anchor_href = ""
+                            anchor_start = 0u64
+                        }
+                    }
+                }
+                if is_block_tag(name) {
+                    out.push_byte('\n')
+                }
+                i = tag_end
+                continue
+            }
+            out.push_byte('<')
+            i += 1
+            continue
+        }
+        let start = i
+        while i < n && src.byte(i) != '<' {
+            i += 1
+        }
+        out.push_bytes(src[start..i])
+    }
+    let raw = out.to_str() ?? ""
+    let decoded = html.decode_entities(raw)
+
+    // Normalize lines: collapse spaces, trim, keep at most one blank line.
+    let clean = std.bytes.Bytes.with_capacity(decoded.len())
+    let line = std.bytes.Bytes.with_capacity(256u64)
+    let have_content = false
+    let blanks = 0u64
+    for raw_line in decoded.lines() {
+        line.clear()
+        let pending_space = false
+        for j in 0..raw_line.len() {
+            let c = raw_line.byte(j)
+            if is_space_b(c) {
+                if line.len() > 0 { pending_space = true }
+            } else {
+                if pending_space {
+                    line.push_byte(' ')
+                    pending_space = false
+                }
+                line.push_byte(c)
+            }
+        }
+        if line.len() == 0 {
+            if have_content { blanks += 1 }
+            continue
+        }
+        if have_content {
+            clean.push_byte('\n')
+            if blanks > 0 { clean.push_byte('\n') }
+        }
+        clean.push_bytes(line.view_of())
+        have_content = true
+        blanks = 0
+    }
+    let text = clean.to_str() ?? ""
+    return cap_chars(text, HTML_TEXT_CAP_CHARS)
+}
+
+/// Keep at most `max_chars` Unicode scalars, never cutting a UTF-8 sequence.
+pub fn cap_chars(s: str, max_chars: u64) -> str {
+    let count = 0u64
+    let i = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        let is_cont = b >= 0x80 && b < 0xC0
+        if !is_cont {
+            if count == max_chars { return s[0..i].clone() }
+            count += 1
+        }
+        i += 1
+    }
+    return s.clone()
+}
+
+/// Number of non-whitespace Unicode scalars.
+pub fn nonspace_count(s: str) -> u64 {
+    let count = 0u64
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if !is_space_b(b) && b != 0x0D {
+            count += 1
+        }
+    }
+    return count
+}
+
+@derive(std.Json)
+struct DevArticleBody {
+    body_markdown: Option<str>,
+}
+
+/// Load the full text for one item. Prefilled content is returned as-is.
+pub fn load_article(item: Item, github_token: str) -> Result<str, ArticleError> needs { http.Client } {
+    if source_is_x(item.source.clone()) {
+        return .Err(ArticleError { message: "X posts are read from the X API only" })
+    }
+    if !item.content_text.is_empty() {
+        return .Ok(item.content_text.clone())
+    }
+    if item.source == "github" && item.external_id.contains("/") {
+        let url = "https://api.github.com/repos/${item.external_id}/readme"
+        match http_get(url, github_token, "application/vnd.github.raw+json", ARTICLE_TIMEOUT_MS) {
+            .Ok(resp) => if resp.status >= 200 && resp.status < 300 {
+                match response_text(resp) {
+                    .Ok(t) => if !t.trim().is_empty() { return .Ok(markdown_to_text(t)) },
+                    .Err(_) => (),
+                }
+            },
+            .Err(_) => (),
+        }
+        return load_html_article(item.url)
+    }
+    if item.source == "devto" && !item.external_id.is_empty() {
+        let url = "https://dev.to/api/articles/${item.external_id}"
+        match http_get(url, "", "", ARTICLE_TIMEOUT_MS) {
+            .Ok(resp) => if resp.status >= 200 && resp.status < 300 {
+                match response_json<DevArticleBody>(resp) {
+                    .Ok(body) => if body.body_markdown is .Some(md) && !md.trim().is_empty() {
+                        return .Ok(markdown_to_text(md.clone()))
+                    },
+                    .Err(_) => (),
+                }
+            },
+            .Err(_) => (),
+        }
+        return load_html_article(item.url)
+    }
+    return load_html_article(item.url)
+}
+
+/// Fetch an HTML page and extract readable text. Requires >= 200 non-space chars.
+pub fn load_html_article(url: str) -> Result<str, ArticleError> needs { http.Client } {
+    let resp = match http_get(url, "", "", ARTICLE_TIMEOUT_MS) {
+        .Ok(r) => r,
+        .Err(e) => return .Err(ArticleError { message: e.message }),
+    }
+    if resp.status < 200 || resp.status >= 300 {
+        return .Err(ArticleError { message: "HTTP ${resp.status}" })
+    }
+    if resp.header("content-type") is .Some(ct) {
+        let lower = std.text.lower(ct.clone())
+        if !(lower.contains("html") || lower.contains("text/plain") || lower.contains("text/markdown")) {
+            return .Err(ArticleError { message: "unsupported content type" })
+        }
+    }
+    let body = match response_text(resp) {
+        .Ok(t) => t,
+        .Err(_) => return .Err(ArticleError { message: "could not decode response text" }),
+    }
+    let text = extract_html_text_links(body)
+    if nonspace_count(text) < MIN_FULLTEXT_CHARS {
+        return .Err(ArticleError { message: "Full text unavailable" })
+    }
+    return .Ok(text)
+}

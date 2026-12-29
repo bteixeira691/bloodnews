@@ -1,0 +1,812 @@
+namespace bloodnews
+
+// Opt-in X (Twitter) source using the official paid API with an app-only Bearer token.
+// Supports recent search queries, account timelines (with cached numeric IDs) and
+// public Lists via `list:<id>` searches. No scraping, no user-context OAuth.
+
+pub const X_SKIP_NO_TOKEN: str = "X skipped: set X_BEARER_TOKEN"
+pub const X_SKIP_NO_TARGETS: str = "X skipped: add [x] accounts, queries or list_ids"
+
+@derive(std.Json)
+struct XMetrics {
+    like_count: i64 = 0,
+    retweet_count: i64 = 0,
+    reply_count: i64 = 0,
+    quote_count: i64 = 0,
+}
+
+@derive(std.Json)
+struct XNoteTweet {
+    text: Option<str> = .None,
+}
+
+@derive(std.Json)
+struct XTweet {
+    id: str = "",
+    text: Option<str> = .None,
+    created_at: Option<str> = .None,
+    author_id: Option<str> = .None,
+    public_metrics: Option<XMetrics> = .None,
+    note_tweet: Option<XNoteTweet> = .None,
+}
+
+@derive(std.Json)
+struct XUser {
+    id: str = "",
+    username: str = "",
+    name: str = "",
+}
+
+@derive(std.Json)
+struct XIncludes {
+    users: Option<Vec<XUser>> = .None,
+}
+
+@derive(std.Json)
+struct XMeta {
+    newest_id: Option<str> = .None,
+    oldest_id: Option<str> = .None,
+    result_count: i64 = 0,
+    next_token: Option<str> = .None,
+}
+
+@derive(std.Json)
+struct XErrItem {
+    title: Option<str> = .None,
+    detail: Option<str> = .None,
+    message: Option<str> = .None,
+}
+
+@derive(std.Json)
+struct XPayload {
+    data: Option<Vec<XTweet>> = .None,
+    includes: Option<XIncludes> = .None,
+    meta: Option<XMeta> = .None,
+    errors: Option<Vec<XErrItem>> = .None,
+}
+
+@derive(std.Json)
+struct XUserPayload {
+    data: Option<XUser> = .None,
+    errors: Option<Vec<XErrItem>> = .None,
+}
+
+@derive(std.Json)
+struct XErrorPayload {
+    detail: Option<str> = .None,
+    title: Option<str> = .None,
+    @std.Json(rename: "type")
+    kind: Option<str> = .None,
+    errors: Option<Vec<XErrItem>> = .None,
+}
+
+struct XCallResult {
+    pub items: Vec<RawItem> = Vec.new<RawItem>()
+    pub newest_id: str = ""
+    pub error: str = ""
+    pub stop: bool = false
+}
+
+struct XLookupResult {
+    pub id: str = ""
+    pub username: str = ""
+    pub error: str = ""
+    pub stop: bool = false
+}
+
+priv fn x_encode(s: str) -> str {
+    let enc = ""
+    std.url.encode_component(mut enc, s)
+    return enc
+}
+
+priv fn x_status_limit() -> u64 {
+    return 100u64
+}
+
+priv fn x_status_min() -> u64 {
+    return 10u64
+}
+
+priv fn x_errors_summary(errors: Vec<XErrItem>) -> str {
+    for e in errors {
+        if e.detail is .Some(d) {
+            if !d.trim().is_empty() { return snippet(d, 160) }
+        }
+        if e.title is .Some(t) {
+            if !t.trim().is_empty() { return snippet(t, 160) }
+        }
+        if e.message is .Some(m) {
+            if !m.trim().is_empty() { return snippet(m, 160) }
+        }
+    }
+    return ""
+}
+
+priv fn x_error_detail(body: str) -> str {
+    let parsed: XErrorPayload = std.json.decode<XErrorPayload>(body) ?? XErrorPayload {}
+    let XErrorPayload { detail, title, kind, errors } = move parsed
+    let _ = kind
+    if detail is .Some(d) {
+        if !d.trim().is_empty() { return snippet(d, 160) }
+    }
+    if title is .Some(t) {
+        if !t.trim().is_empty() { return snippet(t, 160) }
+    }
+    if errors is .Some(errs) {
+        let summary = x_errors_summary(errs)
+        if !summary.is_empty() { return summary }
+    }
+    return snippet(body, 160)
+}
+
+struct XReqError {
+    pub message: str = ""
+    pub stop: bool = false
+}
+
+priv fn x_request_fail(status: u16, retry_after: Option<str>, body: str) -> XReqError {
+    if status == 401u16 {
+        return XReqError { message: "X auth failed: check X_BEARER_TOKEN", stop: true }
+    }
+    if status == 402u16 {
+        return XReqError { message: "X credits depleted; top up in the X Developer Console", stop: true }
+    }
+    if status == 429u16 {
+        let lower = std.text.lower(body.clone())
+        if lower.contains("usage-capped") || lower.contains("usagecap") || lower.contains("monthly") || lower.contains("post cap") {
+            return XReqError { message: "X monthly Post cap reached", stop: true }
+        }
+        if retry_after is .Some(raw) {
+            let secs = raw.trim()
+            if !secs.is_empty() {
+                return XReqError { message: "X rate limited; retry in ${secs}s", stop: true }
+            }
+        }
+        return XReqError { message: "X rate limited; try again on the next refresh", stop: true }
+    }
+    let detail = x_error_detail(body)
+    let suffix = if detail.is_empty() { "".clone() } else { ": ${detail}" }
+    if status == 403u16 {
+        return XReqError { message: "X access denied${suffix}", stop: true }
+    }
+    if status == 400u16 {
+        return XReqError { message: "X invalid request${suffix}", stop: false }
+    }
+    return XReqError { message: "X request failed: HTTP ${status}${suffix}", stop: false }
+}
+
+/// GET an X API URL; one retry after ~1s for 5xx responses or transport failures.
+priv fn x_get_raw(url: str, token: str) -> Result<http.ClientResponse, FetchError> needs { http.Client, std.sys.Clock } {
+    let attempt = 0u64
+    while attempt <= 1u64 {
+        match http_get(url.clone(), token.clone(), "application/json", HTTP_TIMEOUT_MS) {
+            .Ok(resp) => {
+                if resp.status >= 500u16 && attempt == 0u64 {
+                    let _ = response_text(resp)
+                    attempt = 1u64
+                    std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000_000i64 })
+                    continue
+                }
+                return .Ok(resp)
+            },
+            .Err(e) => {
+                if attempt == 0u64 {
+                    attempt = 1u64
+                    std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000_000i64 })
+                    continue
+                }
+                return .Err(FetchError { message: e.message.clone() })
+            },
+        }
+    }
+    return .Err(FetchError { message: "X request failed" })
+}
+
+priv fn x_search_url(query: str, since_id: str, max_results: u64, lists_query: bool) -> str {
+    let _ = lists_query
+    let enc = x_encode(query)
+    let maxr = std.num.clamp(max_results.to_i64(), x_status_min().to_i64(), x_status_limit().to_i64())
+    let url = "https://api.x.com/2/tweets/search/recent?query=${enc}&max_results=${maxr}&sort_order=recency&tweet.fields=created_at,author_id,public_metrics,entities,note_tweet&expansions=author_id&user.fields=username,name"
+    if !since_id.trim().is_empty() {
+        return "${url}&since_id=${x_encode(since_id.trim().clone())}"
+    }
+    return url
+}
+
+priv fn x_timeline_url(uid: str, since_id: str, max_results: u64, include_replies: bool, include_retweets: bool) -> str {
+    let maxr = std.num.clamp(max_results.to_i64(), x_status_min().to_i64(), x_status_limit().to_i64())
+    let url = "https://api.x.com/2/users/${x_encode(uid)}/tweets?max_results=${maxr}&tweet.fields=created_at,public_metrics,entities,note_tweet"
+    let exclude = Vec.new<str>()
+    if !include_retweets { exclude.push("retweets".clone()) }
+    if !include_replies { exclude.push("replies".clone()) }
+    if exclude.len() > 0u64 {
+        url = "${url}&exclude=${std.text.join(exclude, ",")}"
+    }
+    if !since_id.trim().is_empty() {
+        url = "${url}&since_id=${x_encode(since_id.trim().clone())}"
+    }
+    return url
+}
+
+priv fn x_lookup_url(handle: str) -> str {
+    return "https://api.x.com/2/users/by/username/${x_encode(handle)}?user.fields=username,name"
+}
+
+priv fn x_list_query(id: str, include_replies: bool, include_retweets: bool) -> str {
+    let q = "list:${id}"
+    if !include_retweets { q.push(" -is:retweet") }
+    if !include_replies { q.push(" -is:reply") }
+    return q
+}
+
+priv fn cursor_record(mut updates: Vec<CursorEntry>, key: str, value: str) {
+    let i = 0u64
+    while i < updates.len() {
+        if updates[i].key == key {
+            updates[i].value = value.clone()
+            return
+        }
+        i += 1u64
+    }
+    updates.push(CursorEntry { key: key.clone(), value: value.clone() })
+}
+
+priv fn x_fetch_feed(url: str, token: str, source_id: str, account_handle: str, extra_tag: str, now: i64) -> XCallResult needs { http.Client, std.sys.Clock } {
+    let resp = match x_get_raw(url, token) {
+        .Ok(r) => r,
+        .Err(e) => return XCallResult { error: "X request failed: ${e.message}", stop: true },
+    }
+    let status = resp.status
+    let retry_after = resp.header("retry-after")
+    if status < 200u16 || status >= 300u16 {
+        let body = match response_text(resp) { .Ok(t) => t, .Err(_) => "" }
+        let fail = x_request_fail(status, retry_after, body)
+        return XCallResult { error: fail.message, stop: fail.stop }
+    }
+    let payload = match response_json<XPayload>(resp) {
+        .Ok(p) => p,
+        .Err(_) => return XCallResult { error: "X returned invalid JSON", stop: false },
+    }
+    let XPayload { data, includes, meta, errors } = move payload
+    let users = Map.new<str, str>()
+    if includes is .Some(inc) {
+        let XIncludes { users: listed } = move inc
+        if listed is .Some(list) {
+            for u in list {
+                if !u.id.is_empty() && !u.username.is_empty() {
+                    users.insert(u.id.clone(), u.username.clone())
+                }
+            }
+        }
+    }
+    let tweets = match data {
+        .Some(v) => v,
+        .None => Vec.new<XTweet>(),
+    }
+    let items = Vec.with_capacity<RawItem>(tweets.len())
+    for t in move tweets {
+        let XTweet { id, text, created_at, author_id, public_metrics, note_tweet } = move t
+        let tid = id.trim()
+        if tid.is_empty() { continue }
+        let full_text = ""
+        if note_tweet is .Some(nt) {
+            let XNoteTweet { text: nt_text } = move nt
+            if nt_text is .Some(v) && !v.trim().is_empty() { full_text = v }
+        }
+        if full_text.is_empty() {
+            if text is .Some(v) { full_text = v }
+        }
+        let aid = author_id ?? ""
+        let username = if !account_handle.is_empty() {
+            account_handle.clone()
+        } else if !aid.is_empty() {
+            users.lookup(aid.clone()) ?? ""
+        } else {
+            "".clone()
+        }
+        let url = if !username.is_empty() {
+            "https://x.com/${username}/status/${tid}"
+        } else {
+            "https://x.com/i/web/status/${tid}"
+        }
+        let author = if !username.is_empty() {
+            "@${username}"
+        } else if !aid.is_empty() {
+            aid.clone()
+        } else {
+            "".clone()
+        }
+        let tags = Vec.with_capacity<str>(3u64)
+        tags.push("x".clone())
+        if !extra_tag.is_empty() { tags.push(extra_tag.clone()) }
+        let clean = clean_text(full_text.clone())
+        let title = if clean.is_empty() { "X post ${tid}".clone() } else { truncate_chars(clean.clone(), 120) }
+        let summary = truncate_chars(clean, 400)
+        let metrics = match public_metrics {
+            .Some(m) => m.like_count + m.retweet_count + m.reply_count + m.quote_count,
+            .None => 0i64,
+        }
+        let published = parse_iso_secs(created_at ?? "", now)
+        items.push(RawItem {
+            source: source_id.clone(),
+            external_id: tid.clone(),
+            url,
+            title,
+            summary,
+            author,
+            tags,
+            published_at: published,
+            engagement: metrics,
+            content_text: full_text,
+        })
+    }
+    let newest_id = match meta {
+        .Some(m) => match m.newest_id {
+            .Some(v) => v.trim().clone(),
+            .None => "".clone(),
+        },
+        .None => "".clone(),
+    }
+    let err_text = match errors {
+        .Some(errs) => x_errors_summary(errs),
+        .None => "".clone(),
+    }
+    return XCallResult { items, newest_id, error: err_text, stop: false }
+}
+
+priv fn x_lookup_user(handle: str, token: str) -> XLookupResult needs { http.Client, std.sys.Clock } {
+    let resp = match x_get_raw(x_lookup_url(handle), token) {
+        .Ok(r) => r,
+        .Err(e) => return XLookupResult { error: "X request failed: ${e.message}", stop: true },
+    }
+    let status = resp.status
+    let retry_after = resp.header("retry-after")
+    if status < 200u16 || status >= 300u16 {
+        let body = match response_text(resp) { .Ok(t) => t, .Err(_) => "" }
+        let fail = x_request_fail(status, retry_after, body)
+        return XLookupResult { error: fail.message, stop: fail.stop }
+    }
+    let payload = match response_json<XUserPayload>(resp) {
+        .Ok(p) => p,
+        .Err(_) => return XLookupResult { error: "X returned invalid JSON", stop: false },
+    }
+    let XUserPayload { data, errors } = move payload
+    if data is .Some(u) {
+        if !u.id.is_empty() {
+            return XLookupResult { id: u.id.clone(), username: u.username.clone(), error: "", stop: false }
+        }
+    }
+    if errors is .Some(errs) {
+        let summary = x_errors_summary(errs)
+        if !summary.is_empty() { return XLookupResult { error: summary, stop: false } }
+    }
+    return XLookupResult { error: "X user lookup returned no user: @${handle}", stop: false }
+}
+
+/// Run the opt-in X source. Returns items, status, and updated cursors (since_id + cached user IDs).
+pub fn run_x(enabled: bool, cfg: XConfig, token: str, cursor_rows: Vec<CursorEntry>, now: i64) -> SourceOutcome needs { http.Client, std.sys.Clock } {
+    let source = "x"
+    if !enabled {
+        return SourceOutcome { source: source.clone(), ok: true, status: "x disabled", items: Vec.new(), cursors: Vec.new() }
+    }
+    if token.trim().is_empty() {
+        return SourceOutcome { source: source.clone(), ok: true, status: X_SKIP_NO_TOKEN.clone(), items: Vec.new(), cursors: Vec.new() }
+    }
+    if cfg.accounts.len() == 0u64 && cfg.queries.len() == 0u64 && cfg.list_ids.len() == 0u64 {
+        return SourceOutcome { source: source.clone(), ok: true, status: X_SKIP_NO_TARGETS.clone(), items: Vec.new(), cursors: Vec.new() }
+    }
+    let cursors = Map.new<str, str>()
+    for row in cursor_rows {
+        cursors.insert(row.key.clone(), row.value.clone())
+    }
+    let items = Vec.new<RawItem>()
+    let updates = Vec.new<CursorEntry>()
+    let first_err = ""
+    let successes = 0u64
+    let failures = 0u64
+    let stop = false
+    let budget_hit = false
+    let budget = std.num.clamp(cfg.max_posts_per_refresh.to_i64(), 1i64, 1000i64).to_u64()
+    let max_results = std.num.clamp(cfg.max_results.to_i64(), x_status_min().to_i64(), x_status_limit().to_i64()).to_u64()
+
+    // 1. Recent search queries.
+    let qi = 0u64
+    while qi < cfg.queries.len() && !stop {
+        if items.len() >= budget {
+            budget_hit = true
+            break
+        }
+        let key = "x:query:${qi}"
+        let since = cursors.lookup(key.clone()) ?? ""
+        let url = x_search_url(cfg.queries[qi].clone(), since, max_results, false)
+        let res = x_fetch_feed(url, token.clone(), "x".clone(), "".clone(), "".clone(), now)
+        for it in move res.items { items.push(it) }
+        if !res.newest_id.is_empty() { cursor_record(mut updates, key, res.newest_id.clone()) }
+        if !res.error.is_empty() {
+            failures += 1u64
+            if first_err.is_empty() { first_err = res.error }
+            if res.stop { stop = true }
+        } else {
+            successes += 1u64
+        }
+        qi += 1u64
+    }
+
+    // 2. Public Lists via `list:<id>` recent searches (Bearer-safe cursor polling).
+    let li = 0u64
+    while li < cfg.list_ids.len() && !stop {
+        if items.len() >= budget {
+            budget_hit = true
+            break
+        }
+        let id = cfg.list_ids[li].clone()
+        let key = "x:list:${id}"
+        let since = cursors.lookup(key.clone()) ?? ""
+        let query = x_list_query(id.clone(), cfg.include_replies, cfg.include_retweets)
+        let url = x_search_url(query, since, max_results, true)
+        let res = x_fetch_feed(url, token.clone(), "x:list:${id}", "".clone(), "x-list-${id}", now)
+        for it in move res.items { items.push(it) }
+        if !res.newest_id.is_empty() { cursor_record(mut updates, key, res.newest_id.clone()) }
+        if !res.error.is_empty() {
+            failures += 1u64
+            if first_err.is_empty() { first_err = res.error }
+            if res.stop { stop = true }
+        } else {
+            successes += 1u64
+        }
+        li += 1u64
+    }
+
+    // 3. Account timelines (cache numeric IDs in the cursor table to avoid repeated $0.01 lookups).
+    let ai = 0u64
+    while ai < cfg.accounts.len() && !stop {
+        if items.len() >= budget {
+            budget_hit = true
+            break
+        }
+        let handle = cfg.accounts[ai].clone()
+        let uid_key = "x:uid:${handle}"
+        let uid_saved = cursors.lookup(uid_key.clone()) ?? ""
+        let uid = uid_saved.clone()
+        if uid.is_empty() {
+            let lk = x_lookup_user(handle.clone(), token.clone())
+            if !lk.error.is_empty() {
+                failures += 1u64
+                if first_err.is_empty() { first_err = lk.error }
+                if lk.stop { stop = true }
+                ai += 1u64
+                continue
+            }
+            uid = lk.id.clone()
+            if !uid.is_empty() { cursor_record(mut updates, uid_key, uid.clone()) }
+        }
+        let key = "x:account:${handle}"
+        let since = cursors.lookup(key.clone()) ?? ""
+        let url = x_timeline_url(uid, since, max_results, cfg.include_replies, cfg.include_retweets)
+        let res = x_fetch_feed(url, token.clone(), "x:${handle}", handle.clone(), "x-${handle}", now)
+        for it in move res.items { items.push(it) }
+        if !res.newest_id.is_empty() { cursor_record(mut updates, key, res.newest_id.clone()) }
+        if !res.error.is_empty() {
+            failures += 1u64
+            if first_err.is_empty() { first_err = res.error }
+            if res.stop { stop = true }
+        } else {
+            successes += 1u64
+        }
+        ai += 1u64
+    }
+
+    let suffix = if budget_hit { " (budget cap)".clone() } else { "".clone() }
+    if failures > 0u64 {
+        if first_err.is_empty() { first_err = "X request failed".clone() }
+        let count_txt = if successes > 0u64 || items.len() > 0u64 { " (x: ${items.len()} items)" } else { "" }
+        return SourceOutcome { source: source.clone(), ok: false, status: "${first_err}${count_txt}${suffix}", items, cursors: updates }
+    }
+    return SourceOutcome { source: source.clone(), ok: true, status: "x: ${items.len()} items${suffix}", items, cursors: updates }
+}
+
+// ---------------------------------------------------------------------------
+// Batch compliance hook (Post deletions)
+// ---------------------------------------------------------------------------
+
+pub struct XComplianceOutcome {
+    pub ok: bool = true
+    pub status: str = ""
+    pub cursors: Vec<CursorEntry> = Vec.new<CursorEntry>()
+    pub removed_ids: Vec<str> = Vec.new<str>()
+    pub started: bool = false
+}
+
+@derive(std.Json)
+struct XComplianceJob {
+    id: str = "",
+    status: str = "",
+    type: Option<str> = .None,
+    name: Option<str> = .None,
+    upload_url: Option<str> = .None,
+    download_url: Option<str> = .None,
+}
+
+@derive(std.Json)
+struct XComplianceJobPayload {
+    data: Option<XComplianceJob> = .None,
+    errors: Option<Vec<XErrItem>> = .None,
+}
+
+@derive(std.Json)
+struct XComplianceRow {
+    id: str = "",
+    action: Option<str> = .None,
+    error: Option<str> = .None,
+    reason: Option<str> = .None,
+}
+
+priv fn x_auth_req(move req: http.ClientRequest, token: str, content_type: str) -> Result<http.ClientRequest, FetchError> {
+    let req = try { req.with_header("User-Agent", USER_AGENT)? } catch { _ => return .Err(FetchError { message: "invalid request header: User-Agent" }) }
+    let req = try { req.with_header("Authorization", "Bearer ${token}")? } catch { _ => return .Err(FetchError { message: "invalid request header: Authorization" }) }
+    if !content_type.is_empty() {
+        let req = try { req.with_header("Content-Type", content_type)? } catch { _ => return .Err(FetchError { message: "invalid request header: Content-Type" }) }
+        return .Ok(req)
+    }
+    return .Ok(req)
+}
+
+priv fn x_exec(move req: http.ClientRequest, timeout_ms: u64, max_bytes: u64) -> Result<http.ClientResponse, FetchError> needs { http.Client } {
+    let req = req.with_timeout(http.ClientTimeout { connect_ms: timeout_ms, headers_ms: timeout_ms, total_ms: timeout_ms, idle_ms: timeout_ms })
+    let req = req.with_max_response_bytes(max_bytes)
+    let redirects = http.RedirectConfig { max_redirects: HTTP_MAX_REDIRECTS, strip_sensitive_cross_origin: true, allow_https_downgrade: false }
+    let resp = try { http.execute_with_redirects(req, redirects)? } catch { e => return .Err(FetchError { message: redact_url_secrets(http.ClientError.describe(e)) }) }
+    return .Ok(resp)
+}
+
+priv fn x_post_json(url: str, token: str, body: str) -> Result<http.ClientResponse, FetchError> needs { http.Client } {
+    let req = http.ClientRequest.post(url)
+    let req = x_auth_req(req, token, "application/json")?
+    let req = req.with_text_body(body)
+    return x_exec(req, HTTP_TIMEOUT_MS, HTTP_MAX_BYTES)
+}
+
+priv fn x_put_text(url: str, token: str, body: str) -> Result<http.ClientResponse, FetchError> needs { http.Client } {
+    let req = http.ClientRequest.put(url)
+    let req = x_auth_req(req, token, "text/plain")?
+    let req = req.with_text_body(body)
+    return x_exec(req, HTTP_TIMEOUT_MS, HTTP_MAX_BYTES)
+}
+
+priv fn x_get_plain(url: str, token: str) -> Result<http.ClientResponse, FetchError> needs { http.Client } {
+    let req = http.ClientRequest.get(url)
+    let req = x_auth_req(req, token, "")?
+    return x_exec(req, HTTP_TIMEOUT_MS, HTTP_MAX_BYTES)
+}
+
+fn x_valid_compliance_job_id(id: str) -> bool {
+    if id.len() == 0u64 || id.len() > 32u64 { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    return true
+}
+
+fn x_trusted_compliance_url(url: str) -> bool {
+    let t = url.trim()
+    if !t.starts_with("https://") { return false }
+    let host = host_of_url(t.clone())
+    return host == "api.x.com" || host == "api.twitter.com" || host == "upload.twitter.com" || host == "upload.x.com"
+}
+
+priv fn x_delete_job(job_id: str, token: str) needs { http.Client } {
+    let req = http.ClientRequest.delete("https://api.x.com/2/compliance/jobs/${job_id}")
+    match x_auth_req(req, token, "") {
+        .Ok(r) => {
+            let _ = x_exec(r, HTTP_TIMEOUT_MS, HTTP_MAX_BYTES)
+        },
+        .Err(_) => (),
+    }
+}
+
+priv fn x_compliance_job_from(resp: http.ClientResponse) -> Result<XComplianceJob, XReqError> {
+    let status = resp.status
+    let retry_after = resp.header("retry-after")
+    if status < 200u16 || status >= 300u16 {
+        let body = match response_text(resp) { .Ok(t) => t, .Err(_) => "" }
+        let fail = x_request_fail(status, retry_after, body)
+        return .Err(fail)
+    }
+    let payload = match response_json<XComplianceJobPayload>(resp) {
+        .Ok(p) => p,
+        .Err(_) => return .Err(XReqError { message: "X compliance job response was invalid JSON", stop: false }),
+    }
+    let XComplianceJobPayload { data, errors } = move payload
+    if data is .Some(job) {
+        if x_valid_compliance_job_id(job.id.clone()) { return .Ok(job) }
+    }
+    if errors is .Some(errs) {
+        let summary = x_errors_summary(errs)
+        if !summary.is_empty() { return .Err(XReqError { message: summary, stop: false }) }
+    }
+    return .Err(XReqError { message: "X compliance job response had no job", stop: false })
+}
+
+priv fn cleared_compliance_cursors() -> Vec<CursorEntry> {
+    let out = Vec.with_capacity<CursorEntry>(2u64)
+    out.push(CursorEntry { key: "x:compliance:job".clone(), value: "".clone() })
+    out.push(CursorEntry { key: "x:compliance:download".clone(), value: "".clone() })
+    return out
+}
+
+/// Run or continue one Batch Compliance check for stored X Post IDs.
+/// First call creates a tweets job and uploads IDs; later calls poll the job and
+/// parse downloaded results. Returns IDs with action `delete` plus cursor updates.
+pub fn run_x_compliance(token: str, post_ids: Vec<str>, cursor_rows: Vec<CursorEntry>, now: i64) -> XComplianceOutcome needs { http.Client, std.sys.Clock, sql.Db } {
+    if token.trim().is_empty() {
+        return XComplianceOutcome { ok: false, status: X_SKIP_NO_TOKEN.clone() }
+    }
+    let cursors = Map.new<str, str>()
+    for row in cursor_rows {
+        cursors.insert(row.key.clone(), row.value.clone())
+    }
+    let job_key = "x:compliance:job"
+    let dl_key = "x:compliance:download"
+    let job_id = cursors.lookup(job_key.clone()) ?? ""
+    let updates = Vec.new<CursorEntry>()
+    if job_id.trim().is_empty() {
+        if post_ids.len() == 0u64 {
+            return XComplianceOutcome { ok: true, status: "X compliance: no stored X posts to check".clone() }
+        }
+        let create_body = "{\"type\":\"tweets\",\"name\":\"bloodnews-compliance\"}"
+        let resp = match x_post_json("https://api.x.com/2/compliance/jobs".clone(), token.clone(), create_body) {
+            .Ok(r) => r,
+            .Err(_) => return XComplianceOutcome { ok: false, status: "X compliance request failed" },
+        }
+        let job = match x_compliance_job_from(resp) {
+            .Ok(j) => j,
+            .Err(e) => return XComplianceOutcome { ok: false, status: e.message.clone() },
+        }
+        let upload_url = job.upload_url ?? ""
+        if upload_url.trim().is_empty() {
+            x_delete_job(job.id.clone(), token.clone())
+            return XComplianceOutcome { ok: false, status: "X compliance job had no upload URL".clone() }
+        }
+        if !x_trusted_compliance_url(upload_url.clone()) {
+            x_delete_job(job.id.clone(), token.clone())
+            return XComplianceOutcome { ok: false, status: "X compliance upload URL was not trusted".clone() }
+        }
+        updates.push(CursorEntry { key: job_key, value: job.id.clone() })
+        let dl = job.download_url ?? ""
+        if x_trusted_compliance_url(dl.clone()) {
+            updates.push(CursorEntry { key: dl_key, value: dl.clone() })
+        }
+        let saved_job = try {
+            save_cursors(updates.clone(), now)?
+            true
+        } catch { _ => false }
+        if !saved_job {
+            x_delete_job(job.id.clone(), token.clone())
+            return XComplianceOutcome { ok: false, status: "X compliance job state could not be saved".clone() }
+        }
+        let payload = std.text.join(post_ids.clone(), "\n")
+        let up = match x_put_text(upload_url, token.clone(), payload) {
+            .Ok(r) => r,
+            .Err(_) => {
+                let _ = try { save_cursors(cleared_compliance_cursors(), now)?; true } catch { _ => false }
+                x_delete_job(job.id.clone(), token.clone())
+                return XComplianceOutcome { ok: false, status: "X compliance upload failed".clone() }
+            },
+        }
+        let up_status = up.status
+        let up_retry = up.header("retry-after")
+        if up_status < 200u16 || up_status >= 300u16 {
+            let body = match response_text(up) { .Ok(t) => t, .Err(_) => "" }
+            let fail = x_request_fail(up_status, up_retry, body)
+            let _ = try { save_cursors(cleared_compliance_cursors(), now)?; true } catch { _ => false }
+            x_delete_job(job.id.clone(), token)
+            return XComplianceOutcome { ok: false, status: "X compliance upload failed: ${fail.message}" }
+        }
+        let _ = response_text(up)
+        return XComplianceOutcome {
+            ok: true,
+            status: "X compliance check started (${post_ids.len()} posts) — run Check X deletions again shortly".clone(),
+            cursors: updates,
+            removed_ids: Vec.new(),
+            started: true,
+        }
+    }
+
+    // Continue an existing job.
+    if !x_valid_compliance_job_id(job_id.clone()) {
+        updates.push(CursorEntry { key: job_key, value: "" })
+        updates.push(CursorEntry { key: dl_key, value: "" })
+        return XComplianceOutcome { ok: false, status: "X compliance job id was invalid — job cleared".clone(), cursors: updates }
+    }
+    let status_url = "https://api.x.com/2/compliance/jobs/${job_id}"
+    let resp = match x_get_raw(status_url, token.clone()) {
+        .Ok(r) => r,
+        .Err(_) => return XComplianceOutcome { ok: false, status: "X compliance request failed" },
+    }
+    let job = match x_compliance_job_from(resp) {
+        .Ok(j) => j,
+        .Err(e) => return XComplianceOutcome { ok: false, status: e.message.clone() },
+    }
+    let st = job.status
+    if st == "failed" || st == "expired" {
+        updates.push(CursorEntry { key: job_key, value: "" })
+        updates.push(CursorEntry { key: dl_key, value: "" })
+        return XComplianceOutcome { ok: false, status: "X compliance job ${st}".clone(), cursors: updates }
+    }
+    if st != "complete" {
+        return XComplianceOutcome {
+            ok: true,
+            status: "X compliance job in progress — try Check X deletions again in a minute".clone(),
+        }
+    }
+    let dl_url = job.download_url ?? cursors.lookup(dl_key.clone()) ?? ""
+    if dl_url.trim().is_empty() {
+        updates.push(CursorEntry { key: job_key, value: "" })
+        updates.push(CursorEntry { key: dl_key, value: "" })
+        return XComplianceOutcome { ok: false, status: "X compliance job had no download URL".clone(), cursors: updates }
+    }
+    if !x_trusted_compliance_url(dl_url.clone()) {
+        updates.push(CursorEntry { key: job_key, value: "" })
+        updates.push(CursorEntry { key: dl_key, value: "" })
+        return XComplianceOutcome { ok: false, status: "X compliance download URL was not trusted — job cleared".clone(), cursors: updates }
+    }
+    let dl_resp = match x_get_plain(dl_url, token) {
+        .Ok(r) => r,
+        .Err(_) => return XComplianceOutcome { ok: false, status: "X compliance download failed" },
+    }
+    let dl_status = dl_resp.status
+    let dl_retry = dl_resp.header("retry-after")
+    if dl_status < 200u16 || dl_status >= 300u16 {
+        let body = match response_text(dl_resp) { .Ok(t) => t, .Err(_) => "" }
+        let fail = x_request_fail(dl_status, dl_retry, body)
+        if dl_status == 403u16 || dl_status == 404u16 {
+            updates.push(CursorEntry { key: job_key, value: "" })
+            updates.push(CursorEntry { key: dl_key, value: "" })
+            return XComplianceOutcome { ok: false, status: "X compliance download failed: ${fail.message} — job cleared", cursors: updates }
+        }
+        return XComplianceOutcome { ok: false, status: "X compliance download failed: ${fail.message}" }
+    }
+    let text = match response_text(dl_resp) {
+        .Ok(t) => t,
+        .Err(_) => return XComplianceOutcome { ok: false, status: "X compliance download failed" },
+    }
+    let removed = Vec.new<str>()
+    let rehydrated = 0u64
+    for line in std.text.split(text, "\n") {
+        let t = line.trim()
+        if t.is_empty() { continue }
+        let row: XComplianceRow = std.json.decode<XComplianceRow>(t) ?? XComplianceRow {}
+        if row.id.is_empty() { continue }
+        let action = match row.action {
+            .Some(a) => a,
+            .None => continue,
+        }
+        if action == "delete" {
+            if !removed.contains(row.id.clone()) { removed.push(row.id.clone()) }
+        } else if action == "rehydrate" {
+            rehydrated += 1u64
+        }
+    }
+    updates.push(CursorEntry { key: job_key, value: "" })
+    updates.push(CursorEntry { key: dl_key, value: "" })
+    let deleted = removed.len()
+    if deleted == 0u64 && rehydrated == 0u64 {
+        return XComplianceOutcome { ok: true, status: "X compliance: no changes".clone(), cursors: updates }
+    }
+    if rehydrated > 0u64 {
+        return XComplianceOutcome {
+            ok: false,
+            status: "X compliance: ${deleted} removed, ${rehydrated} edited — delete or re-save edited posts".clone(),
+            cursors: updates,
+            removed_ids: removed,
+        }
+    }
+    return XComplianceOutcome {
+        ok: true,
+        status: "X compliance: ${deleted} deleted posts removed".clone(),
+        cursors: updates,
+        removed_ids: removed,
+    }
+}

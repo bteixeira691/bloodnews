@@ -1,0 +1,218 @@
+namespace bloodnews
+
+// Score formula constants (see plan): all term weights live here.
+pub const FRESHNESS_HALF_LIFE_HOURS: f64 = 12.0
+pub const FRESHNESS_WEIGHT: f64 = 2.0
+pub const ENGAGEMENT_NORM_CAP: f64 = 1000.0
+pub const SOURCE_WEIGHT_SCALE: f64 = 0.5
+pub const TOPIC_WEIGHT_SCALE: f64 = 0.75
+pub const TOPIC_WEIGHT_ITEM_CAP: i64 = 10
+pub const TOPIC_WEIGHT_SUM_CAP: i64 = 20
+pub const READ_PENALTY: f64 = 0.25
+pub const STAR_BONUS: f64 = 1000.0
+pub const MAX_TOPICS: u64 = 8
+pub const MAX_TAG_LEN: u64 = 48
+
+pub const TOPIC_AI: str = "ai"
+pub const TOPIC_LOCAL_AI: str = "localai"
+pub const TOPIC_CODING: str = "coding"
+pub const TOPIC_WEB: str = "web"
+pub const TOPIC_SYSTEMS: str = "systems"
+pub const TOPIC_SECURITY: str = "security"
+pub const TOPIC_OPEN_SOURCE: str = "open-source"
+pub const TOPIC_DEVTOOLS: str = "devtools"
+pub const TOPIC_HARDWARE: str = "hardware"
+pub const TOPIC_DATA: str = "data"
+
+/// Normalize one tag: lowercase ASCII, runs of non `[a-z0-9]` become `-`, trimmed, capped.
+pub fn normalize_tag(tag: str) -> str {
+    let lower = std.text.lower(tag.trim())
+    let out = std.text.with_capacity(lower.len())
+    let pending_dash = false
+    for i in 0..lower.len() {
+        let b = lower.byte(i)
+        let is_word = (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+        if is_word {
+            if pending_dash && out.len() > 0 {
+                out.push_byte('-')
+            }
+            pending_dash = false
+            out.push_byte(b)
+        } else {
+            pending_dash = true
+        }
+    }
+    if out.len() > MAX_TAG_LEN {
+        // Tags are ASCII here, so a byte cut is a valid UTF-8 boundary.
+        return out[0..MAX_TAG_LEN].clone()
+    }
+    out
+}
+
+/// Normalize a tag list: normalize each, dedupe, keep at most 8 in order.
+pub fn normalize_tags(tags: Vec<str>) -> Vec<str> {
+    let out = Vec.with_capacity<str>(tags.len())
+    for t in tags {
+        let norm = normalize_tag(t)
+        if norm.is_empty() { continue }
+        if !out.contains(norm) && out.len() < MAX_TOPICS {
+            out.push(norm)
+        }
+    }
+    out
+}
+
+priv fn ascii_boundary(before_ok: bool, after_ok: bool) -> bool {
+    before_ok && after_ok
+}
+
+/// True when `kw` occurs in `hay` with ASCII non-alphanumeric boundaries on both sides.
+pub fn has_keyword(hay: str, kw: str) -> bool {
+    let m = kw.len()
+    let n = hay.len()
+    if m == 0 || m > n { return false }
+    let from = 0u64
+    while from + m <= n {
+        let .Some(pos) = std.text.find_sub_in(hay, from, n, kw) else { return false }
+        let before_ok = pos == 0 || !std.text.is_ascii_alnum(hay.byte(pos - 1))
+        let after_pos = pos + m
+        let after_ok = after_pos == n || !std.text.is_ascii_alnum(hay.byte(after_pos))
+        if ascii_boundary(before_ok, after_ok) { return true }
+        from = pos + 1
+    }
+    false
+}
+
+priv fn any_keyword(hay: str, kws: [str]) -> bool {
+    for kw in kws {
+        if has_keyword(hay, kw) { return true }
+    }
+    false
+}
+
+/// Topic ids in stable priority order.
+pub fn all_topics() -> Vec<str> {
+    let v = Vec.with_capacity<str>(10u64)
+    v.push(TOPIC_AI.clone())
+    v.push(TOPIC_LOCAL_AI.clone())
+    v.push(TOPIC_CODING.clone())
+    v.push(TOPIC_WEB.clone())
+    v.push(TOPIC_SYSTEMS.clone())
+    v.push(TOPIC_SECURITY.clone())
+    v.push(TOPIC_OPEN_SOURCE.clone())
+    v.push(TOPIC_DEVTOOLS.clone())
+    v.push(TOPIC_HARDWARE.clone())
+    v.push(TOPIC_DATA.clone())
+    v
+}
+
+/// Compute sorted, deduped topics (max 8) from tags + title + summary for one item.
+pub fn topics_for(tags: Vec<str>, title: str, summary: str) -> Vec<str> {
+    let text = std.text.lower("$title $summary")
+    let out = Vec.with_capacity<str>(MAX_TOPICS)
+    for t in tags {
+        let norm = normalize_tag(t)
+        if norm.is_empty() || out.contains(norm) || out.len() >= MAX_TOPICS { continue }
+        out.push(norm)
+    }
+    let all = all_topics()
+    for topic in move all {
+        if out.contains(topic) || out.len() >= MAX_TOPICS { continue }
+        if topic_hit(topic, text) { out.push(topic) }
+    }
+    out.sort()
+    out
+}
+
+/// Keyword keyword-to-topic matching for the nine default topics.
+pub fn topic_hit(topic: str, lower_text: str) -> bool {
+    if topic == TOPIC_AI {
+        return any_keyword(lower_text, ["ai", "llm", "gpt", "claude", "gemini", "openai", "anthropic", "deepseek", "qwen", "mistral", "hugging face", "huggingface", "agent", "agents", "mcp", "machine learning", "neural", "transformer", "rag", "inference"])
+    }
+    if topic == TOPIC_LOCAL_AI {
+        return any_keyword(lower_text, ["localai", "local ai", "local-ai", "local llm", "local-llm", "llama", "llama.cpp", "llamacpp", "llama cpp", "ollama", "lm studio", "lmstudio", "vllm", "gguf", "ggml", "quantization", "quantized", "mlx", "whisper.cpp", "gpt4all", "koboldcpp", "oobabooga", "text-generation-webui"])
+    }
+    if topic == TOPIC_CODING {
+        return any_keyword(lower_text, ["code", "coding", "programming", "developer", "rust", "python", "typescript", "javascript", "golang", "java", ".net", "compiler"])
+    }
+    if topic == TOPIC_WEB {
+        return any_keyword(lower_text, ["web", "browser", "frontend", "react", "css", "html", "wasm", "http"])
+    }
+    if topic == TOPIC_SYSTEMS {
+        return any_keyword(lower_text, ["kernel", "linux", "macos", "database", "sqlite", "postgres", "distributed", "systems"])
+    }
+    if topic == TOPIC_SECURITY {
+        return any_keyword(lower_text, ["security", "vulnerability", "cve", "exploit", "auth", "encryption", "tls"])
+    }
+    if topic == TOPIC_OPEN_SOURCE {
+        return any_keyword(lower_text, ["open source", "opensource", "github", "license", "oss"])
+    }
+    if topic == TOPIC_DEVTOOLS {
+        return any_keyword(lower_text, ["cli", "tui", "terminal", "editor", "vim", "neovim", "git", "devtool"])
+    }
+    if topic == TOPIC_HARDWARE {
+        return any_keyword(lower_text, ["chip", "gpu", "apple", "nvidia", "arm", "cpu", "laptop"])
+    }
+    if topic == TOPIC_DATA {
+        return any_keyword(lower_text, ["data", "analytics", "pipeline", "etl", "spark", "kubernetes", "cloud"])
+    }
+    false
+}
+
+/// One item's rank score. See the plan's formula for the exact terms.
+pub fn score(item: Item, source_weight: i64, topic_weights: Map<str, i64>, now: i64) -> f64 {
+    let age_secs = now - item.published_at
+    let age_h = if age_secs > 0 { age_secs.to_f64() / 3600.0 } else { 0.0 }
+    let freshness = 1.0 / (1.0 + age_h / FRESHNESS_HALF_LIFE_HOURS)
+    let eng_raw = if item.engagement > 0 { item.engagement.to_f64() / ENGAGEMENT_NORM_CAP } else { 0.0 }
+    let engagement_norm = if eng_raw > 1.0 { 1.0 } else { eng_raw }
+    let base = FRESHNESS_WEIGHT * freshness + engagement_norm
+
+    let source_boost = SOURCE_WEIGHT_SCALE * source_weight.to_f64()
+
+    let topic_sum = 0i64
+    for t in item.topics {
+        let w = topic_weights.lookup(t) ?? 0i64
+        let capped = if w > TOPIC_WEIGHT_ITEM_CAP { TOPIC_WEIGHT_ITEM_CAP } else if w < 0 { 0 } else { w }
+        topic_sum += capped
+    }
+    let topic_sum_capped = if topic_sum > TOPIC_WEIGHT_SUM_CAP { TOPIC_WEIGHT_SUM_CAP } else { topic_sum }
+    let topic_boost = TOPIC_WEIGHT_SCALE * topic_sum_capped.to_f64()
+
+    let penalty = if item.read { READ_PENALTY } else { 0.0 }
+    let star_bonus = if item.starred { STAR_BONUS } else { 0.0 }
+    base + source_boost + topic_boost - penalty + star_bonus
+}
+
+/// Ordering helper: higher score first, then newer `published_at`, then higher `id`.
+pub fn compare_views(a: ItemView, b: ItemView) -> Ordering {
+    if a.score > b.score { return Ordering.Less }
+    if a.score < b.score { return Ordering.Greater }
+    if a.item.published_at > b.item.published_at { return Ordering.Less }
+    if a.item.published_at < b.item.published_at { return Ordering.Greater }
+    if a.item.id > b.item.id { return Ordering.Less }
+    if a.item.id < b.item.id { return Ordering.Greater }
+    Ordering.Equal
+}
+
+/// Compute scores, sort by [[compare_views]] and cap to `max_items` (0 = no cap).
+pub fn rank_views(move items: Vec<Item>, source_weights: Map<str, i64>, topic_weights: Map<str, i64>, now: i64, max_items: u64) -> Vec<ItemView> {
+    let views = Vec.with_capacity<ItemView>(items.len())
+    for it in move items {
+        let sw = source_weights.lookup(it.source) ?? 0i64
+        let s = score(it, sw, topic_weights, now)
+        let label = source_label_for(it)
+        views.push(ItemView { item: it, score: s, source_label: label })
+    }
+    views.sort_by(compare_views)
+    if max_items > 0 && views.len() > max_items {
+        let kept = Vec.with_capacity<ItemView>(max_items + 16u64)
+        for i in 0..views.len() {
+            if i < max_items || views[i].item.saved || views[i].item.starred {
+                kept.push(views[i].clone())
+            }
+        }
+        return kept
+    }
+    views
+}

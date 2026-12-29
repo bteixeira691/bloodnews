@@ -1,0 +1,1735 @@
+namespace bloodnews
+
+priv fn pv_pair() -> Vec<ProviderInfo> {
+    return provider_infos([true, false, true, false])
+}
+
+priv fn item_view(id: u64, title: str, source: str, read: bool, starred: bool) -> ItemView {
+    let it = Item {
+        id,
+        source: source.clone(),
+        external_id: "ext-${id}",
+        url: "https://example.com/item-${id}",
+        canonical_url: "https://example.com/item-${id}",
+        title: title.clone(),
+        summary: "Summary for ${title}",
+        author: "author-${id}",
+        tags: ["news"].to_vec(),
+        topics: topics_for(Vec.new<str>(), title, ""),
+        published_at: 1700000000,
+        fetched_at: 1700000000,
+        engagement: 42,
+        read,
+        starred,
+    }
+    let label = source_label_for(it)
+    let sc = 100.0 - id.to_f64()
+    return ItemView { item: it, score: sc, source_label: label }
+}
+
+priv fn new_test_state(move items: Vec<ItemView>, move providers: Vec<ProviderInfo>, provider_ix: u64) -> (AppState, std.sync.Channel<DbCmd>, std.sync.Channel<FetchCmd>, std.sync.Channel<AiCmd>) {
+    let db_ch = std.sync.Channel.new<DbCmd>(32)
+    let fetch_ch = std.sync.Channel.new<FetchCmd>(32)
+    let ai_ch = std.sync.Channel.new<AiCmd>(32)
+    let db_tx = db_ch.sink()
+    let fetch_tx = fetch_ch.sink()
+    let ai_tx = ai_ch.sink()
+    let ui = UiState {
+        items,
+        providers,
+        provider_ix,
+        cols: 80,
+        rows: 24,
+        now: 1700000300,
+    }
+    rebuild_visible(mut ui)
+    let app = AppState.new(move ui, move db_tx, move fetch_tx, move ai_tx)
+    return (app, db_ch, fetch_ch, ai_ch)
+}
+
+priv fn release_all(move app: AppState, move db: std.sync.Channel<DbCmd>, move fetch: std.sync.Channel<FetchCmd>, move ai: std.sync.Channel<AiCmd>) {
+    std.sync.Sink.release(move app.db_tx)
+    std.sync.Sink.release(move app.fetch_tx)
+    std.sync.Sink.release(move app.ai_tx)
+    std.sync.Channel.release(move db)
+    std.sync.Channel.release(move fetch)
+    std.sync.Channel.release(move ai)
+}
+
+priv fn key_ev(code: u32) -> terminal.Event {
+    return terminal.Event.Key { code, mods: 0u8, kind: terminal.KEY_PRESS, key: code, us_key: .None }
+}
+
+priv fn ctrl_key(code: u32) -> terminal.Event {
+    return terminal.Event.Key { code, mods: terminal.MOD_CTRL, kind: terminal.KEY_PRESS, key: code, us_key: .None }
+}
+
+test "ui_draws_feed_empty_and_small_terminal" {
+    let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move Vec.new<ItemView>(), move pv_pair(), 0)
+    let t = tui.TestApp.new<Msg>(100, 30)
+    let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+    assert t.contains("bloodnews")
+    assert t.contains("No items yet. Press r to refresh.")
+    assert t.contains("j/k")
+    assert t.contains("? keys")
+    assert t.contains("1 All")
+    assert t.contains("2 Unread")
+    assert t.contains("Claude")
+    assert t.contains("0 items")
+
+    app.ui.refresh_running = true
+    let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+    assert t.contains("Fetching…")
+    assert t.contains("refreshing…")
+    app.ui.refresh_running = false
+
+    let small = tui.TestApp.new<Msg>(40, 10)
+    let _ = small.draw() { v => draw_ui(mut app.ui, mut v) }
+    assert small.contains("Terminal too small (need 60x16)")
+
+    release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+}
+
+test "ui_feed_rows_selection_and_tabs" {
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(item_view(1, "Rust tips", "devto", false, true))
+        items.push(item_view(2, "Cooking pasta", "hackernews", true, false))
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move pv_pair(), 0)
+        let t = tui.TestApp.new<Msg>(100, 30)
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("devto")
+        assert t.contains("Rust tips")
+        assert t.contains("Cooking pasta")
+        assert t.contains("★")
+        assert t.contains("●")
+        assert t.contains("2 items")
+        assert app.ui.selected_id == .Some(1u64)
+        assert app.ui.selected_ix == 0
+
+        let _ = handle_key(mut app, key_ev('j'))
+        assert app.ui.selected_ix == 1 && app.ui.selected_id == .Some(2u64)
+        let _ = handle_key(mut app, key_ev('j'))
+        assert app.ui.selected_ix == 1
+        let _ = handle_key(mut app, key_ev('k'))
+        assert app.ui.selected_ix == 0
+        let _ = handle_key(mut app, key_ev('k'))
+        assert app.ui.selected_ix == 0
+        let _ = handle_key(mut app, key_ev('G'))
+        assert app.ui.selected_ix == 1
+        let _ = handle_key(mut app, key_ev('g'))
+        assert app.ui.selected_ix == 0
+
+        // Tab 3 Starred: only item 1.
+        let _ = handle_key(mut app, key_ev('3'))
+        assert app.ui.visible.len() == 1 && app.ui.visible[0] == 1
+        // Tab 2 Unread: item 1 is unread, item 2 is read.
+        let _ = handle_key(mut app, key_ev('2'))
+        assert app.ui.visible.len() == 1 && app.ui.visible[0] == 1
+        // Tab 4 Saved: none.
+        let _ = handle_key(mut app, key_ev('4'))
+        assert app.ui.visible.len() == 0 && app.ui.selected_id == .None
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("No items in this tab.")
+        let _ = handle_key(mut app, key_ev('1'))
+        assert app.ui.visible.len() == 2
+
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+test "ui_enter_opens_reader_marks_read_and_loads_article" {
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(item_view(1, "Unread story", "hackernews", false, false))
+        items.push(item_view(2, "Prefilled story", "devto", false, false))
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move pv_pair(), 0)
+        // Give item 2 prefilled content.
+        app.ui.items[1].item.content_text = "Prefilled body".clone()
+
+        let act = handle_key(mut app, key_ev(terminal.KEY_ENTER))
+        assert act == tui.Action.Redraw
+        assert app.ui.mode == Mode.Reader
+        assert app.ui.reader_item == .Some(1u64)
+        assert app.ui.reader_loading
+        match db_ch.try_recv() {
+            .Ok(cmd) => match cmd {
+                .MarkRead { id } => assert id == 1,
+                _ => assert false,
+            },
+            .Err(_) => assert false,
+        }
+        match fetch_ch.try_recv() {
+            .Ok(cmd) => match cmd {
+                .LoadArticle { id } => assert id == 1,
+                _ => assert false,
+            },
+            .Err(_) => assert false,
+        }
+        match fetch_ch.try_recv() {
+            .Ok(cmd) => match cmd {
+                .LoadArticleImage { id, .. } => assert id == 1,
+                _ => assert false,
+            },
+            .Err(_) => assert false,
+        }
+
+        let t = tui.TestApp.new<Msg>(100, 30)
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("Unread story")
+        assert t.contains("Loading full text…")
+        assert t.contains("Summary for Unread story")
+
+        let _ = handle_msg(mut app, Msg.Article { id: 1, text: "Full body text here".clone(), error: .None })
+        assert !app.ui.reader_loading
+        assert app.ui.items[0].item.content_text == "Full body text here"
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("Full body text here")
+
+        // Esc returns to Feed.
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ESCAPE))
+        assert app.ui.mode == Mode.Feed
+        // Select item 2 (prefilled content) and open: MarkRead + image request only.
+        let _ = handle_key(mut app, key_ev('j'))
+        assert app.ui.selected_id == .Some(2u64)
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ENTER))
+        assert app.ui.mode == Mode.Reader && app.ui.reader_item == .Some(2u64)
+        assert !app.ui.reader_loading
+        assert app.ui.reader_image_loading
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("Prefilled body")
+        match db_ch.try_recv() {
+            .Ok(cmd) => match cmd {
+                .MarkRead { id } => assert id == 2,
+                _ => assert false,
+            },
+            .Err(_) => assert false,
+        }
+        match fetch_ch.try_recv() {
+            .Ok(cmd) => match cmd {
+                .LoadArticleImage { id, .. } => assert id == 2,
+                _ => assert false,
+            },
+            .Err(_) => assert false,
+        }
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+test "ui_reader_scroll_and_article_error" {
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(item_view(1, "Long read", "hackernews", false, false))
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move pv_pair(), 0)
+        let body = ""
+        let i = 0u64
+        while i < 200 {
+            body.push("line ${i}\n")
+            i += 1
+        }
+        app.ui.items[0].item.content_text = body
+        app.ui.mode = Mode.Reader
+        app.ui.reader_item = .Some(1u64)
+        app.ui.reader_loading = false
+
+        // View-mode motion moves the cursor; the view scrolls to keep it visible.
+        let _ = handle_key(mut app, key_ev('j'))
+        let _ = handle_key(mut app, key_ev('j'))
+        let _ = handle_key(mut app, key_ev('j'))
+        assert app.ui.cursor_line == 3
+        assert app.ui.reader_offset == 0
+        let _ = handle_key(mut app, key_ev('k'))
+        assert app.ui.cursor_line == 2
+        let _ = handle_key(mut app, key_ev('G'))
+        assert app.ui.cursor_line == 200
+        let t = tui.TestApp.new<Msg>(80, 24)
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert app.ui.reader_offset <= 200 && app.ui.reader_offset > 100
+        let clamped = app.ui.reader_offset
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert app.ui.reader_offset == clamped
+        let _ = handle_key(mut app, key_ev('k'))
+        assert app.ui.cursor_line == 199
+        let _ = handle_key(mut app, key_ev('g'))
+        assert app.ui.cursor_line == 0 && app.ui.reader_offset == 0
+        let _ = handle_key(mut app, key_ev(terminal.KEY_PAGE_DOWN))
+        assert app.ui.cursor_line == 16
+        let _ = handle_key(mut app, key_ev(' '))
+        assert app.ui.cursor_line == 32
+        let _ = handle_key(mut app, key_ev(terminal.KEY_PAGE_UP))
+        assert app.ui.cursor_line == 16
+
+        // Article failure shows the fallback line.
+        let _ = handle_msg(mut app, Msg.Article { id: 1, text: "".clone(), error: .Some("Full text unavailable".clone()) })
+        assert app.ui.reader_error != ""
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("Full text unavailable")
+        let _ = handle_msg(mut app, Msg.Article { id: 1, text: "".clone(), error: .Some("HTTP 403".clone()) })
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("Full text unavailable: HTTP 403")
+
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+test "ui_star_save_delete_and_cancel" {
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(item_view(1, "First", "hackernews", false, false))
+        items.push(item_view(2, "Second", "devto", false, false))
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move pv_pair(), 0)
+        let t = tui.TestApp.new<Msg>(100, 30)
+
+        let _ = handle_key(mut app, key_ev('s'))
+        match db_ch.try_recv() {
+            .Ok(.ToggleStar { id }) => assert id == 1,
+            _ => assert false,
+        }
+        let _ = handle_key(mut app, key_ev('S'))
+        match db_ch.try_recv() {
+            .Ok(.Save { id }) => assert id == 1,
+            _ => assert false,
+        }
+
+        // Delete with cancel via n.
+        let _ = handle_key(mut app, key_ev('d'))
+        assert app.ui.mode == Mode.ConfirmDelete && app.ui.confirm_id == .Some(1u64)
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("Delete this item?")
+        assert t.contains("First")
+        let _ = handle_key(mut app, key_ev('n'))
+        assert app.ui.mode == Mode.Feed && app.ui.confirm_id == .None
+        match db_ch.try_recv() {
+            .Ok(_) => assert false,
+            .Err(_) => (),
+        }
+        // Delete with cancel via Esc.
+        let _ = handle_key(mut app, key_ev('d'))
+        assert app.ui.mode == Mode.ConfirmDelete
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ESCAPE))
+        assert app.ui.mode == Mode.Feed && app.ui.confirm_id == .None
+        match db_ch.try_recv() {
+            .Ok(_) => assert false,
+            .Err(_) => (),
+        }
+        // Delete confirmed.
+        let _ = handle_key(mut app, key_ev('d'))
+        let _ = handle_key(mut app, key_ev('y'))
+        assert app.ui.mode == Mode.Feed && app.ui.confirm_id == .None
+        match db_ch.try_recv() {
+            .Ok(.Delete { id }) => assert id == 1,
+            _ => assert false,
+        }
+
+        // Delete inside Reader switches back to Feed.
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ENTER))
+        assert app.ui.mode == Mode.Reader
+        let _ = db_ch.try_recv()
+        let _ = fetch_ch.try_recv()
+        let _ = handle_key(mut app, key_ev('d'))
+        assert app.ui.mode == Mode.ConfirmDelete && app.ui.confirm_return == Mode.Reader
+        let _ = handle_key(mut app, key_ev('y'))
+        assert app.ui.mode == Mode.Feed
+        assert app.ui.reader_item == .None
+        match db_ch.try_recv() {
+            .Ok(.Delete { id }) => assert id == 1,
+            _ => assert false,
+        }
+
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+test "ui_search_filters_and_esc_clears" {
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(item_view(1, "Rust tips", "devto", false, false))
+        items.push(item_view(2, "Cooking pasta", "hackernews", false, false))
+        items.push(item_view(3, "Rust cooking", "hackernews", false, false))
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move pv_pair(), 0)
+        let t = tui.TestApp.new<Msg>(100, 30)
+        let _ = handle_key(mut app, key_ev('/'))
+        assert app.ui.mode == Mode.Search
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("type to filter")
+        assert t.contains("type filter")
+        let word1 = Vec.with_capacity<u32>(4u64)
+        word1.push('r')
+        word1.push('u')
+        word1.push('s')
+        word1.push('t')
+        for ch in word1 {
+            let _ = handle_key(mut app, key_ev(ch))
+        }
+        assert app.ui.query == "rust"
+        assert app.ui.visible.len() == 2
+        assert app.ui.visible[0] == 1 && app.ui.visible[1] == 3
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("rust▌")
+        assert t.contains("2/3 matches")
+
+        // Space + second term: both must match.
+        let _ = handle_key(mut app, key_ev(' '))
+        let word2 = Vec.with_capacity<u32>(4u64)
+        word2.push('c')
+        word2.push('o')
+        word2.push('o')
+        word2.push('k')
+        for ch in word2 {
+            let _ = handle_key(mut app, key_ev(ch))
+        }
+        assert app.ui.visible.len() == 1 && app.ui.visible[0] == 3
+
+        // Extra char -> no match; empty state renders.
+        let _ = handle_key(mut app, key_ev('x'))
+        assert app.ui.visible.len() == 0 && app.ui.selected_id == .None
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("No matches for")
+        assert t.contains("no matches")
+        assert t.contains("Backspace edits the query")
+
+        // Backspace restores the match.
+        let _ = handle_key(mut app, key_ev(terminal.KEY_BACKSPACE))
+        assert app.ui.visible.len() == 1
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("1/3 matches")
+
+        // Enter keeps the query and returns to Feed; the bar stays visible as an active filter.
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ENTER))
+        assert app.ui.mode == Mode.Feed && app.ui.query == "rust cook"
+        assert app.ui.visible.len() == 1
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("1/3 matches · Esc clear")
+        assert t.contains("rust cook")
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ESCAPE))
+        assert app.ui.query == "" && app.ui.visible.len() == 3
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        let bar_gone = t.contains("matches")
+        assert !bar_gone
+
+        // Slash then Esc clears query and returns to Feed.
+        let _ = handle_key(mut app, key_ev('/'))
+        let _ = handle_key(mut app, key_ev('x'))
+        assert app.ui.query == "x"
+        assert app.ui.mode == Mode.Search
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ESCAPE))
+        assert app.ui.mode == Mode.Feed && app.ui.query == "" && app.ui.visible.len() == 3
+
+        // Ctrl-C in search still quits.
+        let _ = handle_key(mut app, key_ev('/'))
+        assert handle_key(mut app, ctrl_key('c')) == tui.Action.Quit
+
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+test "ui_summary_flow_and_busy_guard" {
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(item_view(1, "AI story", "hackernews", false, false))
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move pv_pair(), 0)
+        let _ = handle_key(mut app, key_ev('a'))
+        assert app.ui.mode == Mode.Reader
+        assert app.ui.reader_item == .Some(1u64)
+        assert app.ui.ai_running
+        match ai_ch.try_recv() {
+            .Ok(.Summary { id, provider, model }) => {
+                assert id == 1 && provider == "claude" && model == ""
+            },
+            _ => assert false,
+        }
+        // Consume open_reader's MarkRead / LoadArticle.
+        let _ = db_ch.try_recv()
+        let _ = fetch_ch.try_recv()
+
+        // Busy guard while running.
+        let _ = handle_key(mut app, key_ev('A'))
+        assert app.ui.status == "AI busy"
+        match ai_ch.try_recv() {
+            .Ok(_) => assert false,
+            .Err(_) => (),
+        }
+
+        let _ = handle_msg(mut app, Msg.Summary { id: 1, provider: "claude".clone(), text: "TL;DR: good\nKey points: ...".clone(), error: .None })
+        assert !app.ui.ai_running
+        assert app.ui.items[0].item.ai_summary == "TL;DR: good\nKey points: ..."
+        assert app.ui.items[0].item.ai_provider == "claude"
+        let t = tui.TestApp.new<Msg>(100, 30)
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("AI summary (Claude)")
+        assert t.contains("TL;DR: good")
+
+        // Cached 'a' does not call any CLI.
+        let _ = handle_key(mut app, key_ev('a'))
+        match ai_ch.try_recv() {
+            .Ok(_) => assert false,
+            .Err(_) => (),
+        }
+        // 'A' always regenerates.
+        let _ = handle_key(mut app, key_ev('A'))
+        assert app.ui.ai_running
+        match ai_ch.try_recv() {
+            .Ok(.Summary { id, provider, model }) => assert id == 1 && provider == "claude" && model == "",
+            _ => assert false,
+        }
+        // Error clears running and reports status.
+        let _ = handle_msg(mut app, Msg.Summary { id: 1, provider: "claude".clone(), text: "".clone(), error: .Some("claude failed: boom".clone()) })
+        assert !app.ui.ai_running
+        assert app.ui.status == "claude failed: boom"
+
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+test "ui_summary_no_provider_shows_error" {
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(item_view(1, "AI story", "hackernews", false, false))
+        let none = provider_infos([false, false, false, false])
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move none, 0)
+        let _ = handle_key(mut app, key_ev('a'))
+        assert app.ui.status == NO_AI_STATUS
+        assert !app.ui.ai_running
+        match ai_ch.try_recv() {
+            .Ok(_) => assert false,
+            .Err(_) => (),
+        }
+        let _ = handle_key(mut app, key_ev('B'))
+        assert app.ui.status == NO_AI_STATUS
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+test "ui_brief_lookup_generate_and_cache" {
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(item_view(1, "AI story", "hackernews", false, false))
+        items.push(item_view(2, "Dev story", "devto", false, false))
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move pv_pair(), 0)
+        let _ = handle_key(mut app, key_ev('B'))
+        assert app.ui.brief_requested
+        assert app.ui.brief_loading
+        let day = today_utc_day(0)
+        match db_ch.try_recv() {
+            .Ok(.GetBrief { day: d, provider }) => {
+                assert d == day && provider == "claude"
+            },
+            _ => assert false,
+        }
+        match ai_ch.try_recv() {
+            .Ok(_) => assert false,
+            .Err(_) => (),
+        }
+        // Cache miss -> UI asks the AI worker for the top visible ids.
+        let _ = handle_msg(mut app, Msg.BriefLookup { day: day.clone(), provider: "claude".clone(), text: "".clone() })
+        assert app.ui.ai_running
+        match ai_ch.try_recv() {
+            .Ok(.Brief { day: d, provider, model, ids }) => {
+                assert d == day && provider == "claude" && model == "" && ids.len() == 2
+            },
+            _ => assert false,
+        }
+        let _ = handle_msg(mut app, Msg.Brief { day: day.clone(), provider: "claude".clone(), text: "## Top things to know\n1. Thing".clone(), error: .None })
+        assert app.ui.mode == Mode.Brief
+        assert !app.ui.ai_running
+        let t = tui.TestApp.new<Msg>(100, 30)
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("Daily brief — ${day} (Claude)")
+        assert t.contains("Top things to know")
+
+        // R regenerates from Brief view.
+        let _ = handle_key(mut app, key_ev('R'))
+        assert app.ui.ai_running
+        match ai_ch.try_recv() {
+            .Ok(.Brief { day: d, provider: p, model: m, ids }) => {
+                let _ = d
+                let _ = p
+                let _ = m
+                assert ids.len() == 2
+            },
+            _ => assert false,
+        }
+        let _ = handle_msg(mut app, Msg.Brief { day: day.clone(), provider: "claude".clone(), text: "".clone(), error: .Some("claude failed: nope".clone()) })
+        assert !app.ui.ai_running
+        assert app.ui.status == "claude failed: nope"
+
+        // Esc leaves Brief.
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ESCAPE))
+        assert app.ui.mode == Mode.Feed
+
+        // Cached brief path: lookup returns text -> Brief mode, no AI command.
+        let _ = handle_key(mut app, key_ev('B'))
+        let _ = db_ch.try_recv()
+        let _ = handle_msg(mut app, Msg.BriefLookup { day: day.clone(), provider: "claude".clone(), text: "Cached brief".clone() })
+        assert app.ui.mode == Mode.Brief
+        assert app.ui.brief_text == "Cached brief"
+        match ai_ch.try_recv() {
+            .Ok(_) => assert false,
+            .Err(_) => (),
+        }
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+test "ui_brief_empty_and_busy" {
+    provide { std.sys.Clock.Fixed } {
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move Vec.new<ItemView>(), move pv_pair(), 0)
+        let _ = handle_key(mut app, key_ev('B'))
+        assert app.ui.status == "No items for a brief"
+        match db_ch.try_recv() {
+            .Ok(_) => assert false,
+            .Err(_) => (),
+        }
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(item_view(1, "AI story", "hackernews", false, false))
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move pv_pair(), 0)
+        app.ui.ai_running = true
+        let _ = handle_key(mut app, key_ev('B'))
+        assert app.ui.status == "AI busy"
+        let _ = handle_key(mut app, key_ev('a'))
+        assert app.ui.status == "AI busy"
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+test "ui_provider_cycle_skips_unavailable" {
+    provide { std.sys.Clock.Fixed } {
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move Vec.new<ItemView>(), move pv_pair(), 0)
+        let _ = handle_key(mut app, key_ev('p'))
+        assert app.ui.provider_ix == 2u64
+        assert app.ui.status == "Provider: OpenCode"
+        assert current_provider_id(app.ui) == "opencode"
+        let _ = handle_key(mut app, key_ev('p'))
+        assert app.ui.provider_ix == 0u64
+        assert app.ui.status == "Provider: Claude"
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+    provide { std.sys.Clock.Fixed } {
+        let none = provider_infos([false, false, false, false])
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move Vec.new<ItemView>(), move none, 0)
+        let _ = handle_key(mut app, key_ev('p'))
+        assert app.ui.status == NO_AI_STATUS
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+test "ui_help_statuses_and_quit" {
+    provide { std.sys.Clock.Fixed } {
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move Vec.new<ItemView>(), move pv_pair(), 0)
+        let statuses = Vec.new<SourceStatus>()
+        statuses.push(SourceStatus { source: "hackernews".clone(), ok: true, message: "hackernews: 3 items".clone() })
+        statuses.push(SourceStatus { source: "devto".clone(), ok: false, message: "devto: HTTP 500".clone() })
+        let _ = handle_msg(mut app, Msg.RefreshDone { statuses })
+        assert app.ui.status == "Refresh done · 1 source errors"
+        let t = tui.TestApp.new<Msg>(100, 30)
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("1 source errors (?)")
+
+        let _ = handle_key(mut app, key_ev('?'))
+        assert app.ui.mode == Mode.Help
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("Keys")
+        assert t.contains("Keymap")
+        // Sources and providers live at the bottom of the keymap.
+        let _ = handle_key(mut app, key_ev('G'))
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("hackernews: 3 items")
+        assert t.contains("devto: HTTP 500")
+        assert t.contains("Claude (claude): available")
+        assert t.contains("Gemini (gemini): not found")
+        // Any key closes help.
+        let _ = handle_key(mut app, key_ev('x'))
+        assert app.ui.mode == Mode.Feed
+
+        assert handle_key(mut app, key_ev('q')) == tui.Action.Quit
+        assert handle_key(mut app, ctrl_key('c')) == tui.Action.Quit
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+test "ui_refresh_open_url_and_errors" {
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(item_view(1, "First", "hackernews", false, false))
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move pv_pair(), 0)
+        let _ = handle_key(mut app, key_ev('r'))
+        assert app.ui.refresh_running
+        assert app.ui.status == "Refreshing…"
+        match fetch_ch.try_recv() {
+            .Ok(.Refresh) => (),
+            _ => assert false,
+        }
+        let _ = handle_key(mut app, key_ev('r'))
+        assert app.ui.status == "Already refreshing"
+        match fetch_ch.try_recv() {
+            .Ok(_) => assert false,
+            .Err(_) => (),
+        }
+        let statuses = Vec.new<SourceStatus>()
+        statuses.push(SourceStatus { source: "hackernews".clone(), ok: true, message: "hackernews: 1 items".clone() })
+        let _ = handle_msg(mut app, Msg.RefreshDone { statuses })
+        assert !app.ui.refresh_running
+        assert app.ui.status == "Refresh done"
+
+        let _ = handle_key(mut app, key_ev('o'))
+        match fetch_ch.try_recv() {
+            .Ok(.OpenUrl { url }) => assert url == "https://example.com/item-1",
+            _ => assert false,
+        }
+        let _ = handle_msg(mut app, Msg.Status { text: "Opened in browser".clone(), error: false })
+        assert app.ui.status == "Opened in browser"
+        let _ = handle_msg(mut app, Msg.Saved { id: 1, path: "".clone(), error: .Some("vault missing".clone()) })
+        assert app.ui.status == "vault missing" && app.ui.status_tone == Tone.Error
+        let _ = handle_msg(mut app, Msg.Saved { id: 1, path: "/vault/news/note.md".clone(), error: .None })
+        assert app.ui.status == "Saved to /vault/news/note.md"
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+test "ui_reader_survives_mark_read_in_unread_tab_and_clamps" {
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(item_view(1, "Unread one", "hackernews", false, false))
+        items.push(item_view(2, "Unread two", "hackernews", false, false))
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move pv_pair(), 0)
+        let _ = handle_key(mut app, key_ev('2'))
+        assert app.ui.filter == Filter.Unread && app.ui.visible.len() == 2
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ENTER))
+        assert app.ui.mode == Mode.Reader && app.ui.reader_item == .Some(1u64)
+        let _ = db_ch.try_recv()
+        let _ = fetch_ch.try_recv()
+
+        // Items refresh: item 1 is now read, so it drops from the Unread tab.
+        let fresh = Vec.new<ItemView>()
+        fresh.push(item_view(1, "Unread one", "hackernews", true, false))
+        fresh.push(item_view(2, "Unread two", "hackernews", false, false))
+        let _ = handle_msg(mut app, Msg.Items { items: fresh })
+        assert app.ui.visible.len() == 1 && app.ui.visible[0] == 2
+        assert app.ui.mode == Mode.Reader && app.ui.reader_item == .Some(1u64)
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ESCAPE))
+        assert app.ui.mode == Mode.Feed
+        assert app.ui.selected_ix < app.ui.visible.len()
+        assert app.ui.selected_id == .Some(2u64)
+
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+test "ui_selection_never_out_of_range_after_refresh" {
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(item_view(1, "One", "hackernews", false, false))
+        items.push(item_view(2, "Two", "hackernews", false, false))
+        items.push(item_view(3, "Three", "hackernews", false, false))
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move pv_pair(), 0)
+        let _ = handle_key(mut app, key_ev('G'))
+        assert app.ui.selected_ix == 2
+        // Refresh drops to one item.
+        let one = Vec.new<ItemView>()
+        one.push(item_view(1, "One", "hackernews", false, false))
+        let _ = handle_msg(mut app, Msg.Items { items: one })
+        assert app.ui.selected_ix == 0 && app.ui.selected_id == .Some(1u64)
+        assert app.ui.list_offset == 0
+        // Refresh to empty.
+        let _ = handle_msg(mut app, Msg.Items { items: Vec.new<ItemView>() })
+        assert app.ui.selected_ix == 0 && app.ui.selected_id == .None
+        assert app.ui.visible.len() == 0
+        let _ = handle_key(mut app, key_ev('j'))
+        assert app.ui.selected_id == .None
+        let t = tui.TestApp.new<Msg>(100, 30)
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("No items yet. Press r to refresh.")
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+
+priv fn model_of(app: AppState, provider: str) -> str {
+    return app.ui.models.lookup(provider.clone()) ?? ""
+}
+
+test "ui_accounts_panel_providers_models_and_accounts" {
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(item_view(1, "AI story", "hackernews", false, false))
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move provider_infos([false, false, true, false]), 2)
+        app.ui.opencode_models.push("opencode-go/m1".clone())
+        app.ui.opencode_models.push("opencode-go/m2".clone())
+        app.ui.opencode_accounts.push(OcAccount { id: "cred_aaaa1111".clone(), label: "Default".clone(), integration: "opencode".clone(), integration_name: "OpenCode".clone() })
+        app.ui.opencode_accounts.push(OcAccount { id: "cred_bbbb2222".clone(), label: "Default".clone(), integration: "opencode".clone(), integration_name: "OpenCode".clone() })
+        let _ = handle_key(mut app, key_ev('c'))
+        assert app.ui.mode == Mode.Accounts
+        let t = tui.TestApp.new<Msg>(120, 40)
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("AI accounts & models")
+        assert t.contains("OpenCode (opencode) — installed · active")
+        assert t.contains("Claude (claude) — not installed")
+        assert t.contains("(CLI default model)")
+        assert t.contains("opencode-go/m1")
+        assert t.contains("OpenCode · Default (…1111)")
+        assert t.contains("Model for OpenCode: CLI default")
+
+        // Rows: 0..3 providers, 4 CLI default, 5 m1, 6 m2, 7 acct1, 8 acct2.
+        // Selecting an unavailable provider reports it instead of switching.
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ENTER))
+        assert app.ui.status == "Provider not installed: Claude"
+        assert app.ui.provider_ix == 2
+
+        let _ = handle_key(mut app, key_ev('j'))
+        let _ = handle_key(mut app, key_ev('j'))
+        assert app.ui.accounts_sel == 2
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ENTER))
+        assert app.ui.status == "Provider: OpenCode"
+        assert app.ui.llm_dirty
+
+        let _ = handle_key(mut app, key_ev('j'))
+        let _ = handle_key(mut app, key_ev('j'))
+        assert app.ui.accounts_sel == 4
+        let _ = handle_key(mut app, key_ev('j'))
+        assert app.ui.accounts_sel == 5
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ENTER))
+        assert model_of(app, "opencode") == "opencode-go/m1"
+        assert app.ui.status == "Model for OpenCode: opencode-go/m1"
+        let _ = handle_key(mut app, key_ev('j'))
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ENTER))
+        assert model_of(app, "opencode") == "opencode-go/m2"
+        // Switching back to CLI default clears the model override.
+        let _ = handle_key(mut app, key_ev('k'))
+        let _ = handle_key(mut app, key_ev('k'))
+        assert app.ui.accounts_sel == 4
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ENTER))
+        assert model_of(app, "opencode") == ""
+        assert app.ui.status == "Model for OpenCode: CLI default"
+
+        // Account rows: emit SwitchAccount (rows 5/m1, 6/m2, 7/account 1).
+        let _ = handle_key(mut app, key_ev('j'))
+        let _ = handle_key(mut app, key_ev('j'))
+        let _ = handle_key(mut app, key_ev('j'))
+        assert app.ui.accounts_sel == 7
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ENTER))
+        match ai_ch.try_recv() {
+            .Ok(.SwitchAccount { integration, credential }) => {
+                assert integration == "opencode" && credential == "cred_aaaa1111"
+            },
+            _ => assert false,
+        }
+        let _ = handle_msg(mut app, Msg.Account { provider: "opencode".clone(), credential: "cred_aaaa1111".clone(), error: .None })
+        assert app.ui.active_accounts.lookup("opencode") == .Some("cred_aaaa1111".clone())
+        assert app.ui.status == "Account switched (opencode …1111)"
+        let _ = handle_msg(mut app, Msg.Account { provider: "opencode".clone(), credential: "cred_x".clone(), error: .Some("opencode auth switch failed".clone()) })
+        assert app.ui.status == "opencode auth switch failed"
+
+        // Esc returns to the previous mode.
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ESCAPE))
+        assert app.ui.mode == Mode.Feed
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+test "ui_model_override_is_sent_to_ai_worker" {
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(item_view(1, "AI story", "hackernews", false, false))
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move pv_pair(), 0)
+        app.ui.models.insert("claude".clone(), "claude-sonnet-4".clone())
+        let _ = handle_key(mut app, key_ev('a'))
+        match ai_ch.try_recv() {
+            .Ok(.Summary { id, provider, model }) => {
+                assert id == 1 && provider == "claude" && model == "claude-sonnet-4"
+            },
+            _ => assert false,
+        }
+        let _ = db_ch.try_recv()
+        let _ = fetch_ch.try_recv()
+        let _ = handle_msg(mut app, Msg.Summary { id: 1, provider: "claude".clone(), text: "TL;DR: ok".clone(), error: .None })
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ESCAPE))
+        let _ = handle_key(mut app, key_ev('B'))
+        let _ = db_ch.try_recv()
+        let day = today_utc_day(0)
+        let _ = handle_msg(mut app, Msg.BriefLookup { day: day.clone(), provider: "claude".clone(), text: "".clone() })
+        match ai_ch.try_recv() {
+            .Ok(.Brief { day: d, provider, model, ids }) => {
+                let _ = ids
+                assert d == day && provider == "claude" && model == "claude-sonnet-4"
+            },
+            _ => assert false,
+        }
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+test "ui_provider_and_model_persist_to_config" {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cfg")?
+        std.sys.Fs.write_atomic("/cfg/config.toml", DEFAULT_CONFIG)?
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move Vec.new<ItemView>(), move pv_pair(), 0)
+        app.ui.config_path = "/cfg/config.toml".clone()
+        let _ = handle_key(mut app, key_ev('p'))
+        assert app.ui.llm_dirty
+        app.ui.models.insert("opencode".clone(), "opencode-go/deepseek-v4.1-flash".clone())
+        flush_llm_settings(mut app.ui)
+        assert !app.ui.llm_dirty
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+        let text = try { std.sys.Fs.read_text("/cfg/config.toml")? } catch {
+            std.sys.IoError { .. } => assert false,
+            std.Malformed { .. } => assert false,
+        }
+        match parse_config(text.clone()) {
+            .Ok(c) => {
+                assert c.llm_provider == "opencode"
+                match c.llm_models.lookup("opencode") {
+                    .Some(m) => assert m == "opencode-go/deepseek-v4.1-flash",
+                    .None => assert false,
+                }
+            },
+            .Err(_) => assert false,
+        }
+        assert text.contains("Optional RSS bridge feeds")
+    }
+}
+
+
+test "ui_keymap_sections_and_scroll" {
+    provide { std.sys.Clock.Fixed } {
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move Vec.new<ItemView>(), move pv_pair(), 0)
+        let t = tui.TestApp.new<Msg>(100, 30)
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("? keys")
+        // Open from Accounts and return there.
+        let _ = handle_key(mut app, key_ev('c'))
+        assert app.ui.mode == Mode.Accounts
+        let _ = handle_key(mut app, key_ev('?'))
+        assert app.ui.mode == Mode.Help
+        assert app.ui.help_return == Mode.Accounts
+        assert app.ui.help_offset == 0
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("Keymap")
+        assert t.contains("Feed (tabs: 1 All")
+        assert t.contains("Reader")
+        assert t.contains("j/k scroll")
+
+        // PgDn reveals the later sections.
+        let _ = handle_key(mut app, key_ev(terminal.KEY_PAGE_DOWN))
+        assert app.ui.help_offset > 0
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("Brief")
+        let _ = handle_key(mut app, key_ev(terminal.KEY_PAGE_DOWN))
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("Search (INSERT mode)")
+        assert t.contains("Visual selection & copy")
+        let _ = handle_key(mut app, key_ev(terminal.KEY_PAGE_DOWN))
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("GitHub repo files (e on a GitHub item)")
+        assert t.contains("AI accounts (c)")
+
+        // G goes to the end (providers + sources), g back to top.
+        let _ = handle_key(mut app, key_ev('G'))
+        assert app.ui.help_offset > 0
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("Delete confirmation")
+        assert t.contains("AI providers")
+        assert t.contains("Sources")
+        assert t.contains("(no refresh result yet)")
+        assert t.contains("end of keymap")
+        let _ = handle_key(mut app, key_ev('g'))
+        assert app.ui.help_offset == 0
+        let _ = handle_key(mut app, key_ev(terminal.KEY_END))
+        assert app.ui.help_offset > 0
+        let _ = handle_key(mut app, key_ev(terminal.KEY_HOME))
+        assert app.ui.help_offset == 0
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("lines 1-")
+        assert t.contains("more below")
+
+        // j/k scroll by one line.
+        let _ = handle_key(mut app, key_ev('j'))
+        assert app.ui.help_offset == 1
+        let _ = handle_key(mut app, key_ev('k'))
+        assert app.ui.help_offset == 0
+
+        // '?' closes help back to Accounts; Esc in Accounts returns Feed.
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        let _ = handle_key(mut app, key_ev('?'))
+        assert app.ui.mode == Mode.Accounts
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ESCAPE))
+        assert app.ui.mode == Mode.Feed
+
+        // Any other key closes help (existing behavior).
+        let _ = handle_key(mut app, key_ev('?'))
+        let _ = handle_key(mut app, key_ev('x'))
+        assert app.ui.mode == Mode.Feed
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+
+test "ui_search_arrows_and_special_keys" {
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(item_view(1, "Rust tips", "devto", false, false))
+        items.push(item_view(2, "Cooking pasta", "hackernews", false, false))
+        items.push(item_view(3, "Rust cooking", "hackernews", false, false))
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move pv_pair(), 0)
+        let t = tui.TestApp.new<Msg>(120, 30)
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert app.ui.cols == 120 && app.ui.rows == 30
+        let before = t.contains("type to filter")
+        assert !before
+        assert t.contains("3 Starred 0")
+
+        let _ = handle_key(mut app, key_ev('/'))
+        let chars = Vec.with_capacity<u32>(4u64)
+        chars.push('r')
+        chars.push('u')
+        chars.push('s')
+        chars.push('t')
+        for ch in chars {
+            let _ = handle_key(mut app, key_ev(ch))
+        }
+        assert app.ui.query == "rust" && app.ui.visible.len() == 2 && app.ui.selected_ix == 0
+
+        // Arrows / paging move through matches without leaving the search bar.
+        let _ = handle_key(mut app, key_ev(terminal.KEY_DOWN))
+        assert app.ui.mode == Mode.Search && app.ui.selected_ix == 1 && app.ui.selected_id == .Some(3)
+        let _ = handle_key(mut app, key_ev(terminal.KEY_DOWN))
+        assert app.ui.selected_ix == 1
+        let _ = handle_key(mut app, key_ev(terminal.KEY_UP))
+        assert app.ui.selected_ix == 0 && app.ui.selected_id == .Some(1)
+        let _ = handle_key(mut app, key_ev(terminal.KEY_PAGE_DOWN))
+        assert app.ui.selected_ix == 1
+        let _ = handle_key(mut app, key_ev(terminal.KEY_PAGE_UP))
+        assert app.ui.selected_ix == 0
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("2/3 matches")
+
+        // Special terminal keys must not be appended to the query.
+        let specials = [terminal.KEY_LEFT, terminal.KEY_RIGHT, terminal.KEY_DELETE, terminal.KEY_HOME, terminal.KEY_END, terminal.KEY_TAB]
+        for code in specials {
+            let _ = handle_key(mut app, key_ev(code))
+            assert app.ui.mode == Mode.Search
+            assert app.ui.query == "rust"
+        }
+
+        // Enter keeps the query in Feed; the bar shows the active filter with Esc hint.
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ENTER))
+        assert app.ui.mode == Mode.Feed && app.ui.query == "rust"
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("2/3 matches · Esc clear")
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ESCAPE))
+        assert app.ui.query == "" && app.ui.visible.len() == 3
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        let has_bar = t.contains("matches")
+        assert !has_bar
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+
+test "ui_notification_below_keymap_row" {
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(item_view(1, "First", "hackernews", false, false))
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move pv_pair(), 0)
+        let t = tui.TestApp.new<Msg>(100, 20)
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert app.ui.rows == 20
+        assert page_rows(app.ui) == 14
+
+        set_status(mut app.ui, "Refresh done", Tone.Success)
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        let keys_row = t.row(18u64)
+        let note_row = t.row(19u64)
+        assert std.text.contains(keys_row, "? keys")
+        let leaked = std.text.contains(keys_row, "Refresh done")
+        assert !leaked
+        assert std.text.contains(note_row, "Refresh done")
+
+        // Search mode: search hints stay on the keymap row, notification stays below.
+        let _ = handle_key(mut app, key_ev('/'))
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        let keys_row2 = t.row(18u64)
+        let note_row2 = t.row(19u64)
+        assert std.text.contains(keys_row2, "type filter")
+        assert std.text.contains(note_row2, "Refresh done")
+
+        // Help mode: keymap overlay hints on the keymap row, notification below.
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ENTER))
+        let _ = handle_key(mut app, key_ev('?'))
+        assert app.ui.mode == Mode.Help
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        let keys_row3 = t.row(18u64)
+        let note_row3 = t.row(19u64)
+        assert std.text.contains(keys_row3, "j/k scroll")
+        assert std.text.contains(note_row3, "Refresh done")
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+
+test "ui_shifted_question_and_f1_open_keymap" {
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(item_view(1, "First", "hackernews", false, false))
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move pv_pair(), 0)
+
+        // Kitty/modifier-aware terminals send Shift+/ as '?' with MOD_SHIFT.
+        let shifted_q = terminal.Event.Key { code: '?', mods: terminal.MOD_SHIFT, kind: terminal.KEY_PRESS, key: '/', us_key: .None }
+        let _ = handle_key(mut app, shifted_q)
+        assert app.ui.mode == Mode.Help
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ESCAPE))
+        assert app.ui.mode == Mode.Feed
+
+        // Shifted '/' opens search the same way.
+        let shifted_slash = terminal.Event.Key { code: '/', mods: terminal.MOD_SHIFT, kind: terminal.KEY_PRESS, key: '7', us_key: .None }
+        let _ = handle_key(mut app, shifted_slash)
+        assert app.ui.mode == Mode.Search
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ESCAPE))
+        assert app.ui.mode == Mode.Feed
+
+        // F1 opens the keymap from Feed and from Reader.
+        let _ = handle_key(mut app, key_ev(terminal.KEY_F1))
+        assert app.ui.mode == Mode.Help
+        let _ = handle_key(mut app, key_ev('?'))
+        assert app.ui.mode == Mode.Feed
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ENTER))
+        assert app.ui.mode == Mode.Reader
+        let _ = handle_key(mut app, key_ev(terminal.KEY_F1))
+        assert app.ui.mode == Mode.Help && app.ui.help_return == Mode.Reader
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ESCAPE))
+        assert app.ui.mode == Mode.Reader
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ESCAPE))
+        assert app.ui.mode == Mode.Feed
+
+        // Search: F1 opens the keymap and Esc returns to the active search.
+        let _ = handle_key(mut app, key_ev('/'))
+        assert app.ui.mode == Mode.Search
+        let _ = handle_key(mut app, key_ev(terminal.KEY_F1))
+        assert app.ui.mode == Mode.Help && app.ui.help_return == Mode.Search
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ESCAPE))
+        assert app.ui.mode == Mode.Search
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+
+test "ui_search_cursor_editing_and_vim_insert" {
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(item_view(1, "Rust tips", "devto", false, false))
+        items.push(item_view(2, "Cooking pasta", "hackernews", false, false))
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move pv_pair(), 0)
+        // i opens search insert mode with cursor at the end.
+        let _ = handle_key(mut app, key_ev('i'))
+        assert app.ui.mode == Mode.Search && app.ui.search_cursor == 0
+        for ch in [114u32, 117u32, 115u32, 116u32] {
+            let _ = handle_key(mut app, key_ev(ch))
+        }
+        assert app.ui.query == "rust" && app.ui.search_cursor == 4
+        // Home then insert at the start.
+        let _ = handle_key(mut app, key_ev(terminal.KEY_HOME))
+        assert app.ui.search_cursor == 0
+        let _ = handle_key(mut app, key_ev('x'))
+        assert app.ui.query == "xrust" && app.ui.search_cursor == 1
+        // Right, insert in the middle.
+        let _ = handle_key(mut app, key_ev(terminal.KEY_RIGHT))
+        let _ = handle_key(mut app, key_ev('y'))
+        assert app.ui.query == "xryust" && app.ui.search_cursor == 3
+        // Delete removes the character under the cursor.
+        let _ = handle_key(mut app, key_ev(terminal.KEY_DELETE))
+        assert app.ui.query == "xryst" && app.ui.search_cursor == 3
+        // Backspace removes before the cursor.
+        let _ = handle_key(mut app, key_ev(terminal.KEY_BACKSPACE))
+        assert app.ui.query == "xrst" && app.ui.search_cursor == 2
+        // Ctrl-W deletes the word before the cursor; Ctrl-U clears all.
+        let _ = handle_key(mut app, key_ev(terminal.KEY_END))
+        let _ = handle_key(mut app, ctrl_key('w'))
+        assert app.ui.query == "" && app.ui.search_cursor == 0
+        let _ = handle_key(mut app, key_ev('a'))
+        let _ = handle_key(mut app, ctrl_key('u'))
+        assert app.ui.query == "" && app.ui.search_cursor == 0
+        // Enter keeps view mode; Esc clears.
+        let _ = handle_key(mut app, key_ev('b'))
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ENTER))
+        assert app.ui.mode == Mode.Feed && app.ui.query == "b"
+        let _ = handle_key(mut app, key_ev('i'))
+        assert app.ui.mode == Mode.Search && app.ui.search_cursor == 1
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ESCAPE))
+        assert app.ui.mode == Mode.Feed && app.ui.query == ""
+        // h/l cycle tabs in view mode.
+        assert app.ui.filter == Filter.All
+        let _ = handle_key(mut app, key_ev('l'))
+        assert app.ui.filter == Filter.Unread
+        let _ = handle_key(mut app, key_ev('h'))
+        assert app.ui.filter == Filter.All
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+
+test "ui_visual_w_b_select_whole_words_without_stray_letters" {
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(item_view(1, "Words", "hackernews", false, false))
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move pv_pair(), 0)
+        app.ui.items[0].item.content_text = "alpha beta gamma".clone()
+        app.ui.mode = Mode.Reader
+        app.ui.reader_item = .Some(1u64)
+        app.ui.reader_loading = false
+        app.ui.cols = 80
+        app.ui.rows = 24
+
+        // w from the start of alpha selects the whole first word, not "alpha b".
+        let _ = handle_key(mut app, key_ev('v'))
+        let _ = handle_key(mut app, key_ev('w'))
+        assert app.ui.visual_anchor == 0 && app.ui.visual_anchor_col == 0
+        assert app.ui.visual_cursor == 0 && app.ui.visual_cursor_col == 4
+        let _ = handle_key(mut app, key_ev('y'))
+        match app.ui.clipboard {
+            .Some(text) => assert text == "alpha",
+            .None => assert false,
+        }
+
+        // Repeated w extends by whole words only.
+        app.ui.cursor_line = 0
+        app.ui.cursor_col = 0
+        let _ = handle_key(mut app, key_ev('v'))
+        let _ = handle_key(mut app, key_ev('w'))
+        let _ = handle_key(mut app, key_ev('w'))
+        assert app.ui.visual_cursor_col == 9
+        let _ = handle_key(mut app, key_ev('y'))
+        match app.ui.clipboard {
+            .Some(text) => assert text == "alpha beta",
+            .None => assert false,
+        }
+        app.ui.cursor_line = 0
+        app.ui.cursor_col = 0
+        let _ = handle_key(mut app, key_ev('v'))
+        let _ = handle_key(mut app, key_ev('w'))
+        let _ = handle_key(mut app, key_ev('w'))
+        let _ = handle_key(mut app, key_ev('w'))
+        assert app.ui.visual_cursor_col == 15
+        let _ = handle_key(mut app, key_ev('y'))
+        match app.ui.clipboard {
+            .Some(text) => assert text == "alpha beta gamma",
+            .None => assert false,
+        }
+
+        // nvim-like b: moves the cursor endpoint backward by a word instead of
+        // jumping the selection to the previous whole word.
+        // Selecting beta (anchor beta start, cursor beta end), then b moves the
+        // cursor back to beta's first letter: selection shrinks to "b".
+        app.ui.cursor_line = 0
+        app.ui.cursor_col = 6
+        let _ = handle_key(mut app, key_ev('v'))
+        let _ = handle_key(mut app, key_ev('w'))
+        assert app.ui.visual_anchor_col == 6 && app.ui.visual_cursor_col == 9
+        let _ = handle_key(mut app, key_ev('b'))
+        assert app.ui.visual_anchor_col == 6 && app.ui.visual_cursor_col == 6
+        let _ = handle_key(mut app, key_ev('y'))
+        match app.ui.clipboard {
+            .Some(text) => assert text == "b",
+            .None => assert false,
+        }
+
+        // Another b moves to the previous word's start; nvim-style inclusive
+        // selection spans alpha through the anchor's first letter "alpha b".
+        app.ui.cursor_line = 0
+        app.ui.cursor_col = 6
+        let _ = handle_key(mut app, key_ev('v'))
+        let _ = handle_key(mut app, key_ev('w'))
+        let _ = handle_key(mut app, key_ev('b'))
+        let _ = handle_key(mut app, key_ev('b'))
+        assert app.ui.visual_anchor_col == 6 && app.ui.visual_cursor_col == 0
+        let _ = handle_key(mut app, key_ev('y'))
+        match app.ui.clipboard {
+            .Some(text) => assert text == "alpha b",
+            .None => assert false,
+        }
+
+        // b from the end of a word steps back within the word first.
+        app.ui.cursor_line = 0
+        app.ui.cursor_col = 15
+        let _ = handle_key(mut app, key_ev('v'))
+        assert app.ui.visual_anchor_col == 15 && app.ui.visual_cursor_col == 15
+        let _ = handle_key(mut app, key_ev('b'))
+        assert app.ui.visual_anchor_col == 15 && app.ui.visual_cursor_col == 11
+        let _ = handle_key(mut app, key_ev('y'))
+        match app.ui.clipboard {
+            .Some(text) => assert text == "gamma",
+            .None => assert false,
+        }
+
+        // A second b steps to the previous word start and includes it plus the
+        // anchor word (the nvim visual-mode behavior).
+        app.ui.cursor_line = 0
+        app.ui.cursor_col = 15
+        let _ = handle_key(mut app, key_ev('v'))
+        let _ = handle_key(mut app, key_ev('b'))
+        let _ = handle_key(mut app, key_ev('b'))
+        assert app.ui.visual_anchor_col == 15 && app.ui.visual_cursor_col == 6
+        let _ = handle_key(mut app, key_ev('y'))
+        match app.ui.clipboard {
+            .Some(text) => assert text == "beta gamma",
+            .None => assert false,
+        }
+
+        // At the document start b stays at the start (selects the first char).
+        app.ui.cursor_line = 0
+        app.ui.cursor_col = 0
+        let _ = handle_key(mut app, key_ev('v'))
+        let _ = handle_key(mut app, key_ev('b'))
+        assert app.ui.visual_anchor_col == 0 && app.ui.visual_cursor_col == 0
+        let _ = handle_key(mut app, key_ev('y'))
+        match app.ui.clipboard {
+            .Some(text) => assert text == "a",
+            .None => assert false,
+        }
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+test "ui_visual_mode_word_phrase_and_brief" {
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(item_view(1, "Long read", "hackernews", false, false))
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move pv_pair(), 0)
+        app.ui.items[0].item.content_text = "line one\nline two\nline three\nline four".clone()
+        app.ui.mode = Mode.Reader
+        app.ui.reader_item = .Some(1u64)
+        app.ui.reader_loading = false
+        // View mode y copies the whole article.
+        let _ = handle_key(mut app, key_ev('y'))
+        match app.ui.clipboard {
+            .Some(t) => assert t == "line one\nline two\nline three\nline four",
+            .None => assert false,
+        }
+        assert app.ui.status.contains("Copied article text")
+
+        // Cursor navigation (j/k/h/l, w/b/e) then v starts selection AT the cursor, not line 0.
+        let _ = handle_key(mut app, key_ev('j'))
+        let _ = handle_key(mut app, key_ev('w'))
+        assert app.ui.cursor_line == 1 && app.ui.cursor_col == 5
+        let _ = handle_key(mut app, key_ev('v'))
+        assert app.ui.visual_active
+        assert app.ui.visual_anchor == 1 && app.ui.visual_anchor_col == 5
+        assert app.ui.visual_cursor == 1 && app.ui.visual_cursor_col == 5
+        let _ = handle_key(mut app, key_ev('e'))
+        assert app.ui.visual_cursor_col == 7
+        let t = tui.TestApp.new<Msg>(100, 30)
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("VISUAL")
+        assert t.contains("inner word")
+        let _ = handle_key(mut app, key_ev('y'))
+        assert !app.ui.visual_active
+        match app.ui.clipboard {
+            .Some(text) => assert text == "two",
+            .None => assert false,
+        }
+        assert app.ui.status.contains("Copied 3 chars")
+
+        // Character motion h/l and phrase selection across a soft wrap joins with a space.
+        app.ui.items[0].item.content_text = "hello world again".clone()
+        app.ui.cols = 12
+        app.ui.rows = 30
+        app.ui.cursor_line = 0
+        app.ui.cursor_col = 0
+        app.ui.reader_offset = 0
+        app.ui.visual_active = false
+        let _ = handle_key(mut app, key_ev('v'))
+        let _ = handle_key(mut app, key_ev('w'))
+        assert app.ui.visual_cursor == 0 && app.ui.visual_cursor_col == 4
+        let _ = handle_key(mut app, key_ev('w'))
+        assert app.ui.visual_cursor == 1 && app.ui.visual_cursor_col == 4
+        let _ = handle_key(mut app, key_ev('y'))
+        match app.ui.clipboard {
+            .Some(text) => assert text == "hello world",
+            .None => assert false,
+        }
+        assert app.ui.status.contains("Copied 2 lines")
+
+        // viw selects the inner word; vaw includes the trailing space.
+        app.ui.items[0].item.content_text = "alpha beta gamma".clone()
+        app.ui.cols = 80
+        app.ui.rows = 24
+        app.ui.cursor_line = 0
+        app.ui.cursor_col = 0
+        app.ui.visual_active = false
+        let _ = handle_key(mut app, key_ev('v'))
+        let _ = handle_key(mut app, key_ev('i'))
+        assert app.ui.visual_pending == 1
+        let _ = handle_key(mut app, key_ev('w'))
+        let _ = handle_key(mut app, key_ev('y'))
+        match app.ui.clipboard {
+            .Some(text) => assert text == "alpha",
+            .None => assert false,
+        }
+        let _ = handle_key(mut app, key_ev('v'))
+        let _ = handle_key(mut app, key_ev('a'))
+        let _ = handle_key(mut app, key_ev('w'))
+        let _ = handle_key(mut app, key_ev('y'))
+        match app.ui.clipboard {
+            .Some(text) => assert text == "alpha ",
+            .None => assert false,
+        }
+
+        // Esc cancels visual without closing the Reader; second Esc goes back.
+        let _ = handle_key(mut app, key_ev('v'))
+        assert app.ui.visual_active
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ESCAPE))
+        assert !app.ui.visual_active && app.ui.mode == Mode.Reader
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ESCAPE))
+        assert app.ui.mode == Mode.Feed
+
+        // Brief visual selection works on rendered markdown.
+        app.ui.mode = Mode.Brief
+        app.ui.brief_day = "2027-01-01".clone()
+        app.ui.brief_provider = "claude".clone()
+        app.ui.brief_text = "## Top things to know\n1. Thing".clone()
+        app.ui.cursor_line = 0
+        app.ui.cursor_col = 0
+        app.ui.brief_offset = 0
+        app.ui.visual_active = false
+        let _ = handle_key(mut app, key_ev('v'))
+        assert app.ui.visual_active
+        let _ = handle_key(mut app, key_ev('e'))
+        let _ = handle_key(mut app, key_ev('y'))
+        match app.ui.clipboard {
+            .Some(text) => assert text == "Top",
+            .None => assert false,
+        }
+        assert !app.ui.visual_active
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+priv fn github_item_view(id: u64, full_name: str) -> ItemView {
+    let iv = item_view(id, full_name, "github", false, false)
+    iv.item.external_id = full_name.clone()
+    iv.item.title = full_name.clone()
+    return iv
+}
+
+test "ui_github_repo_browser_tree_file_and_back" {
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(github_item_view(1, "acme/widget"))
+        items.push(item_view(2, "Non repo story", "hackernews", false, false))
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move pv_pair(), 0)
+        let t = tui.TestApp.new<Msg>(100, 30)
+
+        // Non-GitHub item cannot open repo browser.
+        let _ = handle_key(mut app, key_ev('j'))
+        let _ = handle_key(mut app, key_ev('e'))
+        assert app.ui.mode == Mode.Feed
+        assert app.ui.status == "Not a GitHub repository item"
+        let _ = handle_key(mut app, key_ev('k'))
+
+        // e on a GitHub item requests the repo tree.
+        let _ = handle_key(mut app, key_ev('e'))
+        assert app.ui.mode == Mode.RepoBrowse
+        assert app.ui.repo.repo == "acme/widget"
+        assert app.ui.repo.loading
+        match fetch_ch.try_recv() {
+            .Ok(.LoadRepo { repo }) => assert repo == "acme/widget",
+            _ => assert false,
+        }
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("Loading repository tree")
+
+        let entries = Vec.new<RepoEntry>()
+        entries.push(RepoEntry { path: "src/lib.rs".clone(), kind: "file".clone(), size: 120 })
+        entries.push(RepoEntry { path: "src".clone(), kind: "dir".clone() })
+        entries.push(RepoEntry { path: "README.md".clone(), kind: "file".clone(), size: 50 })
+        entries.push(RepoEntry { path: "docs".clone(), kind: "dir".clone() })
+        let info = RepoInfo {
+            repo: "acme/widget".clone(),
+            branch: "main".clone(),
+            description: "A widget for agents".clone(),
+            language: "Rust".clone(),
+            stars: 4200,
+            entries,
+            truncated: false,
+        }
+        let _ = handle_msg(mut app, Msg.Repo { repo: "acme/widget".clone(), info, error: .None })
+        assert !app.ui.repo.loading
+        // Dirs first, alphabetical, then files.
+        assert app.ui.repo.listing.len() == 3
+        assert app.ui.repo.listing[0].path == "docs" && app.ui.repo.listing[0].kind == "dir"
+        assert app.ui.repo.listing[1].path == "src" && app.ui.repo.listing[1].kind == "dir"
+        assert app.ui.repo.listing[2].path == "README.md"
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("acme/widget")
+        assert t.contains("A widget for agents")
+        assert t.contains("docs/")
+        assert t.contains("src/")
+        assert t.contains("README.md")
+        assert t.contains("main")
+
+        // Navigate into src, then open src/lib.rs.
+        let _ = handle_key(mut app, key_ev('j'))
+        assert app.ui.repo.sel == 1
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ENTER))
+        assert app.ui.mode == Mode.RepoBrowse && app.ui.repo.dir == "src"
+        assert app.ui.repo.listing.len() == 1 && app.ui.repo.listing[0].path == "src/lib.rs"
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("/src/")
+        assert t.contains("lib.rs")
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ENTER))
+        assert app.ui.mode == Mode.RepoFile && app.ui.repo.file_loading
+        match fetch_ch.try_recv() {
+            .Ok(.LoadRepoFile { repo, path, branch }) => {
+                assert repo == "acme/widget" && path == "src/lib.rs" && branch == "main"
+            },
+            _ => assert false,
+        }
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("Loading file")
+
+        let file = RepoFileData {
+            repo: "acme/widget".clone(),
+            path: "src/lib.rs".clone(),
+            text: "fn main() {\n    let long_line = 1;\n}\n".clone(),
+            truncated: false,
+        }
+        let _ = handle_msg(mut app, Msg.RepoFile { repo: "acme/widget".clone(), path: "src/lib.rs".clone(), file, error: .None })
+        assert !app.ui.repo.file_loading
+        assert app.ui.repo.file_lines.len() == 4
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("acme/widget/src/lib.rs")
+        assert t.contains("fn main() {")
+        assert t.contains("1 fn main()")
+        assert t.contains("2     let long_line")
+        assert t.contains("3 }")
+
+        // y copies the file; h/l pan horizontally.
+        let _ = handle_key(mut app, key_ev('y'))
+        match app.ui.clipboard {
+            .Some(text) => assert text.contains("fn main()"),
+            .None => assert false,
+        }
+        assert app.ui.status.contains("Copied src/lib.rs")
+        let _ = handle_key(mut app, key_ev('l'))
+        assert app.ui.repo.file_col == 4
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("col 4")
+        let _ = handle_key(mut app, key_ev('h'))
+        assert app.ui.repo.file_col == 0
+
+        // Backspace returns to the tree; h goes up to the root and selects src.
+        let _ = handle_key(mut app, key_ev(terminal.KEY_BACKSPACE))
+        assert app.ui.mode == Mode.RepoBrowse && app.ui.repo.dir == "src"
+        let _ = handle_key(mut app, key_ev('h'))
+        assert app.ui.mode == Mode.RepoBrowse && app.ui.repo.dir == ""
+        assert app.ui.repo.sel == 1
+        // Esc closes back to Feed.
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ESCAPE))
+        assert app.ui.mode == Mode.Feed
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+test "ui_github_repo_from_reader_error_and_retry" {
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(github_item_view(1, "acme/broken"))
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move pv_pair(), 0)
+        let t = tui.TestApp.new<Msg>(100, 30)
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ENTER))
+        assert app.ui.mode == Mode.Reader
+        let _ = fetch_ch.try_recv()
+        let _ = db_ch.try_recv()
+        // e opens repo browser from Reader and remembers where to return.
+        let _ = handle_key(mut app, key_ev('e'))
+        assert app.ui.mode == Mode.RepoBrowse && app.ui.repo.return_mode == Mode.Reader
+        let _ = fetch_ch.try_recv()
+        let _ = handle_msg(mut app, Msg.Repo { repo: "acme/broken".clone(), info: RepoInfo {}, error: .Some("GitHub repository not found: acme/broken".clone()) })
+        assert app.ui.repo.error.contains("not found")
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("Could not load repository")
+        assert t.contains("GitHub repository not found")
+        // r retries the load.
+        let _ = handle_key(mut app, key_ev('r'))
+        assert app.ui.repo.loading && app.ui.repo.error.is_empty()
+        match fetch_ch.try_recv() {
+            .Ok(.LoadRepo { repo }) => assert repo == "acme/broken",
+            _ => assert false,
+        }
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ESCAPE))
+        assert app.ui.mode == Mode.Reader
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+
+test "ui_clipboard_flush_emits_osc52" {
+    provide { std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move Vec.new<ItemView>(), move pv_pair(), 0)
+        app.ui.clipboard = .Some("hi".clone())
+        flush_clipboard(mut app.ui)
+        assert app.ui.clipboard is .None
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+        let out = try { std.sys.Stdio.Capture.stdout_text()? } catch { std.Malformed { .. } => assert false }
+        assert out.contains("]52;c;aGk=")
+        assert out.contains("\u{7}")
+    }
+}
+
+
+test "ui_reader_image_render_toggle_error_and_retry" {
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(item_view(1, "With image", "hackernews", false, false))
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move pv_pair(), 0)
+        app.ui.items[0].item.content_text = "Body below image".clone()
+        app.ui.mode = Mode.Reader
+        app.ui.reader_item = .Some(1u64)
+        app.ui.reader_loading = false
+        app.ui.reader_image_loading = true
+        let t = tui.TestApp.new<Msg>(90, 30)
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("image…")
+
+        let colors = Vec.with_capacity<u32>(4u64)
+        colors.push(0xff0000u32)
+        colors.push(0x0000ffu32)
+        colors.push(0x00ff00u32)
+        colors.push(0xffffffu32)
+        let block = ImageBlock { url: "https://example.com/a.png".clone(), cols: 2u64, rows: 1u64, colors }
+        let _ = handle_msg(mut app, Msg.ReaderImage { id: 1u64, image: block, error: .None })
+        assert !app.ui.reader_image_loading
+        assert app.ui.reader_image.cols == 2 && app.ui.reader_image.rows == 1
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("▀▀")
+        assert t.contains("i hide image")
+        assert t.contains("Body below image")
+
+        // i toggles visibility without dropping the block.
+        let _ = handle_key(mut app, key_ev('i'))
+        assert app.ui.reader_image_hidden
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert !t.contains("▀▀")
+        assert t.contains("i show image")
+        let _ = handle_key(mut app, key_ev('i'))
+        assert !app.ui.reader_image_hidden
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("▀▀")
+
+        // Error replaces the block and shows a compact retry line.
+        let _ = handle_msg(mut app, Msg.ReaderImage { id: 1u64, image: ImageBlock {}, error: .Some("Image HTTP 404".clone()) })
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("Image: Image HTTP 404")
+        assert t.contains("i retry")
+        assert !t.contains("▀▀")
+        let _ = handle_key(mut app, key_ev('i'))
+        assert app.ui.reader_image_loading && app.ui.reader_image_error.is_empty()
+        match fetch_ch.try_recv() {
+            .Ok(cmd) => match cmd {
+                .LoadArticleImage { id, .. } => assert id == 1,
+                _ => assert false,
+            },
+            .Err(_) => assert false,
+        }
+        // Responses for a different item are ignored.
+        let _ = handle_msg(mut app, Msg.ReaderImage { id: 99u64, image: ImageBlock { cols: 3u64, rows: 2u64, colors: Vec.new<u32>() }, error: .None })
+        assert app.ui.reader_image.cols == 0 && app.ui.reader_image_loading
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+test "ui_obsidian_save_shift_s_and_brief_export" {
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(item_view(1, "Save me", "hackernews", false, false))
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move pv_pair(), 0)
+        // Shift+S may arrive as lowercase code + MOD_SHIFT (Kitty/modern terminals) or uppercase.
+        let shift_s_lower = terminal.Event.Key { code: 's', mods: terminal.MOD_SHIFT, kind: terminal.KEY_PRESS, key: 's', us_key: .None }
+        let _ = handle_key(mut app, shift_s_lower)
+        match db_ch.try_recv() {
+            .Ok(.Save { id }) => assert id == 1,
+            _ => assert false,
+        }
+        assert app.ui.status.contains("Saving note to Obsidian")
+        let shift_s_upper = terminal.Event.Key { code: 'S', mods: terminal.MOD_SHIFT, kind: terminal.KEY_PRESS, key: 's', us_key: .None }
+        let _ = handle_key(mut app, shift_s_upper)
+        match db_ch.try_recv() {
+            .Ok(.Save { id }) => assert id == 1,
+            _ => assert false,
+        }
+        let _ = handle_msg(mut app, Msg.Saved { id: 1u64, path: "/vault/news/note.md".clone(), error: .None })
+        assert app.ui.status == "Saved to /vault/news/note.md"
+
+        // Reader S also saves.
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ENTER))
+        let _ = db_ch.try_recv()
+        let _ = fetch_ch.try_recv()
+        let _ = fetch_ch.try_recv()
+        let _ = handle_key(mut app, shift_s_lower)
+        match db_ch.try_recv() {
+            .Ok(.Save { id }) => assert id == 1,
+            _ => assert false,
+        }
+
+        // Brief S exports the daily brief to the vault.
+        let _ = handle_key(mut app, key_ev(terminal.KEY_ESCAPE))
+        app.ui.mode = Mode.Brief
+        app.ui.brief_day = "2026-12-27".clone()
+        app.ui.brief_provider = "opencode".clone()
+        app.ui.brief_text = "## Top things\n1. Thing".clone()
+        let _ = handle_key(mut app, key_ev('S'))
+        match db_ch.try_recv() {
+            .Ok(cmd) => match cmd {
+                .SaveBrief { day, provider, text } => {
+                    assert day == "2026-12-27"
+                    assert provider == "opencode"
+                    assert text == "## Top things\n1. Thing"
+                },
+                _ => assert false,
+            },
+            .Err(_) => assert false,
+        }
+        assert app.ui.status.contains("Saving brief to Obsidian")
+        let _ = handle_msg(mut app, Msg.Saved { id: 0u64, path: "/vault/news/2026-12-27-daily-brief.md".clone(), error: .None })
+        assert app.ui.status == "Saved to /vault/news/2026-12-27-daily-brief.md"
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
+
+test "ui_reader_links_underlined_and_o_opens_link_under_cursor" {
+    provide { std.sys.Clock.Fixed } {
+        let items = Vec.new<ItemView>()
+        items.push(item_view(1, "Links", "hackernews", false, false))
+        let (app, db_ch, fetch_ch, ai_ch) = new_test_state(move items, move pv_pair(), 0)
+        app.ui.items[0].item.content_text = "Read https://example.com/docs for more".clone()
+        app.ui.mode = Mode.Reader
+        app.ui.reader_item = .Some(1u64)
+        app.ui.reader_loading = false
+        let t = tui.TestApp.new<Msg>(100, 24)
+        let _ = t.draw() { v => draw_ui(mut app.ui, mut v) }
+        assert t.contains("https://example.com/docs")
+        // Move cursor onto the URL; o opens the link, not the article URL.
+        let _ = handle_key(mut app, key_ev('l'))
+        let _ = handle_key(mut app, key_ev('l'))
+        let _ = handle_key(mut app, key_ev('l'))
+        let _ = handle_key(mut app, key_ev('l'))
+        let _ = handle_key(mut app, key_ev('l'))
+        assert app.ui.cursor_col == 5
+        let _ = handle_key(mut app, key_ev('o'))
+        match fetch_ch.try_recv() {
+            .Ok(.OpenUrl { url }) => assert url == "https://example.com/docs",
+            _ => assert false,
+        }
+        assert app.ui.status.contains("Opening link")
+        // Cursor off the link falls back to the article URL.
+        let _ = handle_key(mut app, key_ev('0'))
+        let _ = handle_key(mut app, key_ev('o'))
+        match fetch_ch.try_recv() {
+            .Ok(.OpenUrl { url }) => assert url == "https://example.com/item-1",
+            _ => assert false,
+        }
+        assert app.ui.status.contains("Opening in browser")
+        release_all(move app, move db_ch, move fetch_ch, move ai_ch)
+    }
+}
