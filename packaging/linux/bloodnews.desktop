@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Bloodnews
+Comment=Calm, local-first desktop news reader
+Exec=bloodnews
+Icon=bloodnews
+Terminal=false
+Categories=Network;News;Feed;
+StartupNotify=true
+StartupWMClass=bloodnews

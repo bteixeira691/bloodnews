@@ -61,7 +61,7 @@ open /Applications/Bloodnews.app
 
 The first launch opens the setup wizard. The current `v0.1.0` build is **ad-hoc signed, not notarized** until an Apple Developer ID and notarization profile are configured. If Gatekeeper warns on first launch, use **Right-click → Open** for `Bloodnews.app`; do not disable Gatekeeper globally. See [docs/release.md](docs/release.md) for the signed/notarized release procedure.
 
-**Supported release target:** macOS 15+ arm64. Linux source builds need Clang 19+, a Vulkan driver and the `pkg/ui` Linux dependencies, but are experimental and not part of the signed release. Windows support in `pkg/ui` is experimental and unsupported.
+**Supported release target:** macOS 15+ arm64. Linux source builds need Clang 19+, a Vulkan driver, `wgpu-native` v29 in `/usr/local` and the `pkg/ui` Linux dependencies; CI also packages Linux x86-64 and Windows x86-64 tarballs/zip from the same commit, but both are experimental and not part of the signed release. Windows builds need the Windows Blood toolchain and Visual Studio Build Tools with the C++ desktop workload and Windows SDK.
 
 ## Build from source
 
@@ -92,6 +92,44 @@ scripts/package-macos.sh
 ```
 
 Store notarization credentials once with `xcrun notarytool store-credentials <profile>` and pass the profile as `NOTARY_PROFILE`; alternatively set `NOTARY_APPLE_ID` and `NOTARY_TEAM_ID` and `notarytool` prompts securely. The script never accepts a notarization password on the command line. The release binary currently targets macOS 15+ arm64; build on the matching architecture.
+
+### Linux tarball
+
+Linux needs Clang 19+, a Vulkan driver and the `pkg/ui` development packages (Wayland, XCB, xkbcommon, FreeType, HarfBuzz, Fontconfig, optional D-Bus), plus `wgpu-native` v29 for GPU rendering. `pkg/ui` requires wgpu-native headers and `libwgpu_native.so` under `/usr/local`; Arch's packages do not provide it, so unpack the release there. On Arch:
+
+```sh
+sudo pacman -S --needed clang vulkan-radeon wayland libxkbcommon libxcb \
+  freetype2 harfbuzz fontconfig dbus
+curl -fL https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip -o /tmp/wgpu.zip
+echo "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a  /tmp/wgpu.zip" | sha256sum -c -
+sudo unzip -q /tmp/wgpu.zip -d /usr/local
+sudo ldconfig
+scripts/package-linux.sh
+```
+
+The script builds with a temporary `BLOOD_CC` wrapper pointing at `/usr/local` (or `$WGPU_NATIVE_PREFIX`), bundles `lib/libwgpu_native.so`, the desktop entry and the icon, and writes `dist/bloodnews-<version>-linux-x86_64.tar.gz`. The binary uses the relative rpath `$ORIGIN/../lib`, so installing under `~/.local` works without touching system paths (keep `bin/` and `lib/` as siblings):
+
+```sh
+tar -xzf dist/bloodnews-0.1.0-linux-x86_64.tar.gz
+cd bloodnews-0.1.0-linux-x86_64
+install -Dm755 bin/bloodnews ~/.local/bin/bloodnews
+install -Dm755 lib/libwgpu_native.so ~/.local/lib/libwgpu_native.so
+install -Dm644 share/applications/bloodnews.desktop ~/.local/share/applications/bloodnews.desktop
+install -Dm644 share/icons/hicolor/256x256/apps/bloodnews.png ~/.local/share/icons/hicolor/256x256/apps/bloodnews.png
+```
+
+Without `wgpu-native` the build still succeeds headless (tests and `--version` work), but opening the window returns code 2.
+
+### Windows zip
+
+Requires the Windows Blood toolchain, Clang and `lld-link` plus Visual Studio Build Tools with the C++ desktop workload and a Windows SDK (the `pkg/ui` Windows shell uses Win32, Direct3D 12 and DirectWrite, with no extra runtime DLLs):
+
+```powershell
+blood pkg fetch
+./scripts/package-windows.ps1
+```
+
+The script builds `bloodnews.exe`, verifies `--version`, and writes `dist/bloodnews-<version>-windows-x86_64.zip`. CI builds and uploads macOS, Linux x86-64 and Windows x86-64 artifacts for every push.
 
 <p align="center">
   <img src="assets/icon-256.png" alt="bloodnews app icon" width="88">
@@ -389,6 +427,43 @@ Security rules enforced by the app:
 - Local state directories are created/tightened to `0700`, DB/WAL/SHM files to `0600`, and the DB uses WAL with two readers. Unstarred/unsaved items older than `app.retention_days` (default 90) are pruned; saved/starred items are kept.
 - Closing the first-run setup window cancels launch instead of starting with defaults. `./bloodnews --setup` backs up an invalid config to `config.toml.invalid` and restores defaults so setup can recover it.
 
+## Benchmarks
+
+Measured 2026-12-29 on Arch Linux (Omarchy, Hyprland/Wayland), AMD Ryzen 5 3500U (8 threads), Radeon Vega Mobile GPU, 6.7 GiB RAM, Blood 0.0.25 release build (`-O3`).
+
+### Application
+
+| Metric | Result |
+| --- | --- |
+| CLI startup (`bloodnews --version`) | **8.26 ms** median (mean 8.32 ± 0.76 ms, min 6.80, max 10.47; 50 runs) |
+| CLI peak RSS | **8.4 MiB** median |
+| First window mapped, existing config | **277 ms** median (257–283 ms; 10 runs) |
+| First window mapped, first-run setup | **230 ms** median (220–264 ms; 5 runs) |
+| Resident memory, main window (3 s after map) | **106 MiB** |
+| Resident memory, setup wizard (3 s after map) | **93 MiB** |
+| Linux x86-64 release binary | **11.7 MB** (11,683,576 bytes) |
+| Linux tarball with `libwgpu_native.so` | **9.1 MB** (9,100,295 bytes) |
+
+Startup latency is wall time from `exec` until Hyprland lists the mapped window, polled every 5 ms. Resident memory is `/proc/<pid>/status` `VmRSS`; wgpu-native reserves a large virtual range, so virtual size (`VmSize`) is not meaningful.
+
+### Core text pipeline
+
+Single-threaded microbenchmarks from [`benchmarks.blood`](benchmarks.blood) (`blood bench benchmarks.blood --samples 15`, 2.4 MiB peak RSS):
+
+| Benchmark | Sample | Median | p95 | Throughput |
+| --- | --- | --- | --- | --- |
+| `markdown_to_text` | 1,384 B markdown article | **45.9 µs** | 48.3 µs | **30.1 MB/s** |
+| `extract_html_text` | 2,199 B HTML article | **26.4 µs** | 29.6 µs | **83.3 MB/s** |
+
+Reproduce the CLI and core measurements:
+
+```sh
+blood bench benchmarks.blood --samples 15
+hyperfine --warmup 5 --runs 50 'env BLOODNEWS_HOME=/tmp/bn-bench-ver bloodnews --version'
+```
+
+GUI startup and resident memory depend on the compositor, Vulkan driver and GPU; rerun on the target desktop for comparable numbers.
+
 ## Development
 
 ```sh
@@ -400,7 +475,7 @@ scripts/verify.sh
 
 Dependencies include the Blood `ui`, `ui.app`, and `motion` packages at lockfile version `v0.0.25` (native GPU UI, dialogs/buttons/spinners, runner loop, spring motion). Tests cover extraction, routing, config/TOML editing, secrets permissions, AI commands, ranking, vault notes, X parsing/cursors/errors/compliance, desktop update logic, headless desktop drawing of every pane/modal, setup wizard logic and worker boundaries. `BLOODNEWS_HOME=/tmp/dir` keeps live verification isolated from your real config, DB and vault.
 
-Dependencies are locked in `package.lock`; CI (`.github/workflows/ci.yml`) pins Node 24-compatible actions to commit SHAs, runs gitleaks over the working tree and git history, installs Blood 0.0.25 from its checksum-verified release archive, runs `blood pkg fetch`, checks and tests, then builds and uploads the macOS app bundle.
+Dependencies are locked in `package.lock`; CI (`.github/workflows/ci.yml`) pins Node 24-compatible actions to commit SHAs, runs gitleaks over the working tree and git history, installs Blood 0.0.25 from its checksum-verified release archive, runs `blood pkg fetch`, checks and tests, then builds and uploads the macOS app bundle plus experimental Linux x86-64 and Windows x86-64 archives.
 
 See [SECURITY.md](SECURITY.md) for private vulnerability reporting and the secret-handling model, and [docs/release.md](docs/release.md) for the signed/notarized release checklist.
 

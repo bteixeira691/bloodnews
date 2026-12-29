@@ -1,0 +1,129 @@
+namespace bloodnews
+
+/// Representative markdown article for the Reader's markdown renderer.
+const SAMPLE_MARKDOWN: str = r#"# Local-first news reading
+
+**bloodnews** fetches + ranks links from _Hacker News_, Dev.to, GitHub,
+daily.dev, Reddit and RSS/Atom feeds, then extracts the full article.
+
+## Why local-first
+
+- SQLite cache with `0600` permissions and bounded feed views
+- No account, no telemetry, no background uploads
+- AI summaries run only when you press a key, through an installed CLI
+
+Read the [design notes](https://example.com/design) and the
+[release checklist](https://example.com/releases) for details.
+
+> A calm reader should strip navigation, cookie banners, footers and
+> related-link rails before showing the text.
+
+### Extraction pipeline
+
+1. Fetch HTML with timeouts and size caps.
+2. Strip `script`, `style`, `nav`, `aside`, `form` and `footer` blocks.
+3. Prefer `<article>` / `<main>` candidates by text density.
+4. Render markdown constructs with readable spacing.
+
+```sh
+blood pkg fetch
+blood check --all-errors
+blood test
+```
+
+| Stage | Output | Notes |
+| --- | --- | --- |
+| Fetch | `str` | HTTP/2 with ETag cache |
+| Extract | `str` | native lead images |
+| Render | rows | headings, lists, quotes, code |
+
+![diagram](https://example.com/diagram.png "Reader pipeline")
+
+Task list:
+
+- [x] Ranked feed
+- [x] Reader extraction
+- [ ] Optional sync
+
+Inline code like `rank_views(items, now)` and <strong>raw HTML</strong>
+should survive cleanup without leaking tags or attributes.
+"#
+
+/// Representative article HTML with boilerplate the extractor must remove.
+const SAMPLE_HTML: str = r#"<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Why local-first news readers win</title>
+  <style>body{font-family:sans-serif}.ad{display:none}</style>
+</head>
+<body>
+  <header class="site-header">
+    <nav><a href="/">Home</a> <a href="/ai">AI</a> <a href="/coding">Coding</a></nav>
+  </header>
+  <div class="cookie-banner">We use cookies. <button>Accept all</button></div>
+  <main>
+    <article>
+      <h1>Why local-first news readers win</h1>
+      <p class="byline">By <a href="/authors/ada">Ada Example</a> · 6 min read</p>
+      <p>A local-first reader keeps your reading history, saved items and
+      credentials on your own machine. Nothing is uploaded until you
+      explicitly ask for a summary.</p>
+      <h2>Extraction</h2>
+      <p>The extractor strips navigation, cookie banners, footers and
+      related-link rails. It keeps headings, lists, quotes and code blocks
+      so the article reads like the original page.</p>
+      <pre><code>blood check --all-errors
+blood test</code></pre>
+      <h2>Ranking</h2>
+      <p>Freshness, engagement and topic affinity are combined into one
+      score. Starred items get a bonus; read items get a penalty. The feed
+      is sorted once and capped so scrolling stays bounded.</p>
+      <ul>
+        <li>Freshness halves every twelve hours.</li>
+        <li>Engagement is normalized against a cap.</li>
+        <li>Topic affinity is capped per item and per sum.</li>
+      </ul>
+      <blockquote>A calm reader gets out of the way.</blockquote>
+      <p>Read the <a href="https://example.com/local-first">full design
+      notes</a> or browse the <a href="https://example.com/sources">source
+      list</a>. Follow-up discussion lives on the forum.</p>
+    </article>
+  </main>
+  <aside class="related">
+    <h3>Related stories</h3>
+    <ul>
+      <li><a href="/a">Ten more feeds to follow</a></li>
+      <li><a href="/b">A different news reader</a></li>
+      <li><a href="/c">Why RSS never died</a></li>
+    </ul>
+  </aside>
+  <footer>
+    <p>© Example Media. <a href="/privacy">Privacy</a> · <a href="/terms">Terms</a></p>
+  </footer>
+  <script>window.analytics = { track: () => {} };</script>
+</body>
+</html>
+"#
+
+/// Render the sample article's markdown and checksum the output length.
+pub fn bench_markdown_to_text(mut b: std.perf.Bencher) -> u64 {
+    b.set_bytes_per_iter(SAMPLE_MARKDOWN.len())
+    let acc: u64 = 0u64
+    while b.step() {
+        let text = markdown_to_text(SAMPLE_MARKDOWN)
+        acc = acc.wrapping_add(text.len())
+    }
+    acc
+}
+
+/// Extract readable text from the sample article HTML and checksum its length.
+pub fn bench_extract_html_text(mut b: std.perf.Bencher) -> u64 {
+    b.set_bytes_per_iter(SAMPLE_HTML.len())
+    let acc: u64 = 0u64
+    while b.step() {
+        let text = extract_html_text(SAMPLE_HTML)
+        acc = acc.wrapping_add(text.len())
+    }
+    acc
+}
