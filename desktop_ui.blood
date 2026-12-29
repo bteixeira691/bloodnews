@@ -3684,8 +3684,8 @@ fn dui_tokens_body(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
     })
     let selected_st = v.style(ui.Style {
         bg: .Some(p.accent.with_alpha(0.28))
-        font: ui.Font.sized(12.5, ui.FACE_MONO)
-        color: .Some(p.bright)
+        font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD)
+        color: .Some(p.accent)
     })
     let caret_st = v.style(ui.Style {
         font: ui.Font.sized(13.0, ui.FACE_MONO)
