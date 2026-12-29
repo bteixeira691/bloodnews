@@ -340,6 +340,19 @@ test "config_persist_theme_roundtrip_preserves_comments_and_inserts_key" {
     }
 }
 
+test "config_parse_rss_rejects_unsafe_urls" {
+    for bad_url in ["", "ftp://example.com/feed.xml", "https://user:pass@example.com/feed.xml", "https://example.com/a b/feed.xml"] {
+        let text = "[vault]\nroot = \"/v\"\nnotes_dir = \"news\"\n[[rss]]\nname = \"bad\"\nurl = \"${bad_url}\"\n"
+        match parse_config(text) {
+            .Ok(_) => fail ConfigError { message: "expected invalid RSS URL rejection" },
+            .Err(e) => assert !e.message.is_empty(),
+        }
+    }
+    let valid = try { parse_config("[vault]\nroot = \"/v\"\nnotes_dir = \"news\"\n[[rss]]\nname = \"ok\"\nurl = \"https://example.com/feed.xml\"\n")? } catch { ConfigError { message, .. } => fail ConfigError { message } }
+    assert valid.rss_feeds.len() == 1u64
+    assert valid.rss_feeds[0].url == "https://example.com/feed.xml"
+}
+
 test "config_persist_add_rss_feed_rejects_invalid_input" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/cfg")?

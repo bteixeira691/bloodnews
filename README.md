@@ -73,7 +73,7 @@ REQUIRE_SIGNED=1 REQUIRE_NOTARIZED=1 \
 scripts/package-macos.sh
 ```
 
-`NOTARY_APPLE_ID` / `NOTARY_TEAM_ID` / `NOTARY_PASSWORD` work instead of `NOTARY_PROFILE`. The release binary currently targets macOS 15+ arm64; build on the matching architecture.
+Store notarization credentials once with `xcrun notarytool store-credentials <profile>` and pass the profile as `NOTARY_PROFILE`; alternatively set `NOTARY_APPLE_ID` and `NOTARY_TEAM_ID` and `notarytool` prompts securely. The script never accepts a notarization password on the command line. The release binary currently targets macOS 15+ arm64; build on the matching architecture.
 
 <p align="center">
   <img src="assets/icon-256.png" alt="bloodnews app icon" width="88">

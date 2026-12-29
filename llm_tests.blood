@@ -182,6 +182,11 @@ test "llm_failure_message_truncates_stderr" {
     let m2 = provider_failure_message("openai", nl, "exit 1")
     assert m2.starts_with("openai failed: line1 line2 ")
     assert m2.len() == "openai failed: ".len() + 300
+    let red = provider_failure_message("claude", "GET https://alice:secret@example.com/path?token=abc failed", "exit 1")
+    assert !red.contains("alice")
+    assert !red.contains("secret")
+    assert !red.contains("token=abc")
+    assert red.contains("[redacted]")
 }
 
 test "llm_provider_detection_parser_and_selection" {

@@ -132,7 +132,7 @@ fn encode_rel_path(path: str) -> str {
 fn repo_http_error(what: str, status: u16, resp: http.ClientResponse) -> FetchError {
     if status == 403 || status == 429 {
         let body = match response_text(resp) { .Ok(t) => t, .Err(_) => "" }
-        let snip = snippet(body, STATUS_SNIPPET_CHARS)
+        let snip = snippet(redact_url_secrets(body), STATUS_SNIPPET_CHARS)
         if snip.is_empty() {
             return FetchError { message: "GitHub rate limited (HTTP ${status})" }
         }

@@ -81,10 +81,16 @@ test "repo_fetch_errors_404_rate_limit_and_empty" {
         }
     }
     provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
-        http.ClientStubCtrl.on_get("/repos/acme/widget", 403, "{\"message\":\"API rate limit exceeded\"}")
+        http.ClientStubCtrl.on_get("/repos/acme/widget", 403, "{\"message\":\"API rate limit exceeded https://alice:secret@example.com/a?token=abc\"}")
         match fetch_repo("acme/widget", "") {
             .Ok(_) => assert false,
-            .Err(e) => assert e.message.contains("rate limited"),
+            .Err(e) => {
+                assert e.message.contains("rate limited")
+                assert !e.message.contains("alice")
+                assert !e.message.contains("secret")
+                assert !e.message.contains("token=abc")
+                assert e.message.contains("[redacted]")
+            },
         }
     }
     provide { http.Client.Stub(http.ClientStubConfig.empty()) } {

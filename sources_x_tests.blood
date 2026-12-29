@@ -201,6 +201,16 @@ test "sources_x_auth_credit_cap_rate_denied_and_invalid_errors" {
         assert out403.status.contains("not permitted")
         assert http.ClientStubCtrl.request_count() == 1u64
 
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.clear_requests()
+        http.ClientStubCtrl.on_get("/2/tweets/search/recent", 403, "{\"detail\":\"blocked https://alice:secret@example.com/x?token=abc\"}")
+        let out403red = run_x(true, cfg.clone(), "tok".clone(), Vec.new<CursorEntry>(), 1700000300i64)
+        assert !out403red.ok
+        assert !out403red.status.contains("alice")
+        assert !out403red.status.contains("secret")
+        assert !out403red.status.contains("token=abc")
+        assert out403red.status.contains("[redacted]")
+
         // 400 is not access-wide: both queries are attempted.
         http.ClientStubCtrl.clear_routes()
         http.ClientStubCtrl.clear_requests()

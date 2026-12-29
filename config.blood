@@ -528,6 +528,10 @@ pub fn parse_config(text: str) -> Result<Config, ConfigError> {
                     if name.is_empty() || url.is_empty() {
                         return .Err(ConfigError { message: "each [[rss]] entry needs a non-empty name and url" })
                     }
+                    if !feed_name_is_safe(name) {
+                        return .Err(ConfigError { message: "RSS feed name must not contain control characters" })
+                    }
+                    validate_rss_url(url)?
                     cfg.rss_feeds.push(RssFeed { name: name.clone(), url: url.clone() })
                 } else {
                     return .Err(ConfigError { message: "[[rss]] entries must be tables with name and url" })
@@ -772,6 +776,26 @@ priv fn source_flag_allowed(source_id: str) -> bool {
     return false
 }
 
+priv fn validate_rss_url(raw: str) -> Result<(), ConfigError> {
+    let url = raw.trim()
+    if url.is_empty() {
+        return .Err(ConfigError { message: "RSS feed URL must not be empty" })
+    }
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return .Err(ConfigError { message: "RSS feed URL must start with http:// or https://" })
+    }
+    if feed_url_has_userinfo(url) {
+        return .Err(ConfigError { message: "RSS feed URL must not contain credentials" })
+    }
+    if std.text.char_count(url) > 2048u64 {
+        return .Err(ConfigError { message: "RSS feed URL must be at most 2048 characters" })
+    }
+    if !feed_url_is_safe(url) {
+        return .Err(ConfigError { message: "RSS feed URL must not contain whitespace or control characters" })
+    }
+    return .Ok(())
+}
+
 priv fn feed_url_has_userinfo(url: str) -> bool {
     let .Some(pos) = std.text.find_sub_in(url, 0u64, url.len(), "://") else { return false }
     let start = pos + 3u64
@@ -867,21 +891,7 @@ pub fn persist_add_rss_feed(path: str, name: str, url: str) -> Result<(), Config
     if !feed_name_is_safe(clean_name) {
         return .Err(ConfigError { message: "RSS feed name must not contain control characters" })
     }
-    if clean_url.is_empty() {
-        return .Err(ConfigError { message: "RSS feed URL must not be empty" })
-    }
-    if !clean_url.starts_with("http://") && !clean_url.starts_with("https://") {
-        return .Err(ConfigError { message: "RSS feed URL must start with http:// or https://" })
-    }
-    if feed_url_has_userinfo(clean_url) {
-        return .Err(ConfigError { message: "RSS feed URL must not contain credentials" })
-    }
-    if std.text.char_count(clean_url) > 2048u64 {
-        return .Err(ConfigError { message: "RSS feed URL must be at most 2048 characters" })
-    }
-    if !feed_url_is_safe(clean_url) {
-        return .Err(ConfigError { message: "RSS feed URL must not contain whitespace or control characters" })
-    }
+    validate_rss_url(clean_url)?
     let text = try { std.sys.Fs.read_text(path)? } catch {
         std.sys.IoError { .. } => return .Err(ConfigError { message: "cannot read config: ${path}" }),
         std.Malformed { .. } => return .Err(ConfigError { message: "config file is not valid UTF-8" }),

@@ -270,8 +270,8 @@ pub fn account_display(a: OcAccount) -> str {
 
 /// `<provider> failed: <first 300 chars of stderr or exit status>` (no article text or tokens).
 pub fn provider_failure_message(id: str, stderr: str, fallback: str) -> str {
-    let detail = truncate_chars(clean_text(stderr), ERROR_DETAIL_CHARS)
-    let detail2 = if detail.is_empty() { truncate_chars(clean_text(fallback), ERROR_DETAIL_CHARS) } else { detail }
+    let detail = truncate_chars(redact_url_secrets(clean_text(stderr)), ERROR_DETAIL_CHARS)
+    let detail2 = if detail.is_empty() { truncate_chars(redact_url_secrets(clean_text(fallback)), ERROR_DETAIL_CHARS) } else { detail }
     if detail2.is_empty() {
         return "${id} failed"
     }
