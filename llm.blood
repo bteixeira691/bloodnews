@@ -216,7 +216,7 @@ priv fn run_cli_capture(prog: str, move args: Vec<str>, timeout_ms: u64) -> str 
     for a in move args {
         cmd.args.push(a)
     }
-    cmd.env = .Some(clean_child_env())
+    cmd.env = .Some(ai_cli_child_env())
     std.sys.timeout(mut cmd, timeout_ms * 1_000_000u64)
     let out = try { std.sys.Process.run(cmd)? } catch { _ => return "".clone() }
     return out.stdout

@@ -72,6 +72,9 @@ pub enum DMsg {
     CloseModal,
     TokenEditStart { name: str },
     TokenInput { text: str },
+    TokenAppend { text: str },
+    TokenBackspace,
+    TokenPaste,
     TokenSave,
     TokenCancel,
     TokenClear { name: str },
@@ -1213,6 +1216,79 @@ fn desk_wheel_apply(mut s: DState, pane: DeskPane, delta: i64) {
     }
 }
 
+pub const TOKEN_INPUT_MAX_BYTES: u64 = 4096u64
+
+/// Append only printable non-space ASCII token bytes, capped at the secrets limit.
+pub fn token_input_append(current: str, extra: str) -> str {
+    let out = std.text.with_capacity(current.len() + extra.len() + 1u64)
+    let i = 0u64
+    while i < current.len() {
+        out.push_byte(current.byte(i))
+        i += 1u64
+    }
+    let j = 0u64
+    while j < extra.len() {
+        let b = extra.byte(j)
+        if b >= 0x21u8 && b <= 0x7Eu8 && out.len() < TOKEN_INPUT_MAX_BYTES {
+            out.push_byte(b)
+        }
+        j += 1u64
+    }
+    return out
+}
+
+pub fn token_input_backspace(value: str) -> str {
+    if value.is_empty() { return "".clone() }
+    let n = value.len()
+    while n > 0u64 {
+        n -= 1u64
+        if (value.byte(n) & 0xC0u8) != 0x80u8 { break }
+    }
+    return value[0..n].clone()
+}
+
+/// Display-only mask: never includes plaintext token bytes.
+pub fn token_mask_text(value: str) -> str {
+    let shown = if value.len() > 48u64 { 48u64 } else { value.len() }
+    let out = std.text.with_capacity(shown * 3u64 + 4u64)
+    let i = 0u64
+    while i < shown {
+        out.push("•")
+        i += 1u64
+    }
+    if value.len() > 48u64 { out.push("…") }
+    return out
+}
+
+fn run_clipboard_command(prog: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Env } {
+    let cmd = std.sys.command(prog)
+    for a in args {
+        cmd.args.push(a.clone())
+    }
+    cmd.env = .Some(browser_child_env())
+    std.sys.timeout(mut cmd, 1_000_000_000u64)
+    let out = try { std.sys.Process.run(cmd)? } catch { _ => return "".clone() }
+    return out.stdout
+}
+
+fn token_clipboard_read() -> str needs { std.sys.Process, std.sys.Env } {
+    if std.os.target() == .MacOs {
+        return run_clipboard_command("pbpaste".clone(), Vec.new<str>())
+    }
+    if std.os.target() == .Linux {
+        let wl_args = Vec.new<str>()
+        wl_args.push("--no-newline".clone())
+        let wl = run_clipboard_command("wl-paste".clone(), wl_args)
+        if !wl.is_empty() { return wl }
+        let x_args = Vec.new<str>()
+        x_args.push("-selection".clone())
+        x_args.push("clipboard".clone())
+        x_args.push("-o".clone())
+        return run_clipboard_command("xclip".clone(), x_args)
+    }
+    return "".clone()
+}
+
 pub fn desktop_update(mut s: DState, move msg: DMsg, mut cmds: ui.Cmds<DMsg>, db_tx: std.sync.Sink<DbCmd>, fetch_tx: std.sync.Sink<FetchCmd>, ai_tx: std.sync.Sink<AiCmd>, inbox: std.sync.Channel<Msg>) needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process } {
     s.ui.now = wall_secs()
     match move msg {
@@ -1673,6 +1749,31 @@ pub fn desktop_update(mut s: DState, move msg: DMsg, mut cmds: ui.Cmds<DMsg>, db
         },
         .TokenInput { text } => {
             s.token_input = text
+            s.token_notice = ""
+            s.token_notice_ok = true
+        },
+        .TokenAppend { text } => {
+            let next = token_input_append(s.token_input.clone(), text)
+            if next != s.token_input {
+                s.token_input = next
+                s.token_notice = ""
+                s.token_notice_ok = true
+            }
+        },
+        .TokenBackspace => {
+            s.token_input = token_input_backspace(s.token_input.clone())
+        },
+        .TokenPaste => {
+            let pasted = token_clipboard_read()
+            let next = token_input_append(s.token_input.clone(), pasted)
+            if next == s.token_input {
+                s.token_notice = "Clipboard has no token characters".clone()
+                s.token_notice_ok = false
+            } else {
+                s.token_input = next
+                s.token_notice = ""
+                s.token_notice_ok = true
+            }
         },
         .TokenCancel => {
             s.token_edit_key = ""
@@ -2043,14 +2144,16 @@ fn desktop_run(paths: Paths, cfg: Config, providers: Vec<ProviderInfo>, selected
     let sandbox_dir = paths.sandbox_dir.clone()
     let day = today_utc_day(state.ui.now)
     let provider_id = selected.clone()
-    let child_env = clean_child_env()
+    let browser_env = browser_child_env()
+    let gh_env = gh_child_env()
+    let ai_env = ai_cli_child_env()
     let r = ui.app.Runner.open<ui.app.Main, DMsg>()
     defer r.close()
     let code = 0u8
     scope {
         let t_db = fork { db_worker(db_ch, inbox_db, waker, cfg_db.max_items, cfg_db.retention_days, cfg_db.vault_root, cfg_db.notes_dir, day, provider_id) }
-        let t_fetch = fork { fetch_worker(fetch_ch, inbox_fetch, waker, cfg_fetch, secrets, cfg_fetch.refresh_on_start, child_env.clone()) }
-        let t_ai = fork { ai_worker(ai_ch, inbox_ai, waker, cfg_ai.llm_timeout_seconds, sandbox_dir, cfg_ai.x.allow_ai, child_env.clone()) }
+        let t_fetch = fork { fetch_worker(fetch_ch, inbox_fetch, waker, cfg_fetch, secrets, cfg_fetch.refresh_on_start, browser_env.clone(), gh_env.clone()) }
+        let t_ai = fork { ai_worker(ai_ch, inbox_ai, waker, cfg_ai.llm_timeout_seconds, sandbox_dir, cfg_ai.x.allow_ai, ai_env.clone()) }
         while desk_next(mut r, mut state, db_tx, fetch_tx, ai_tx, inbox) { }
         std.sync.Sink.close(db_tx)
         std.sync.Sink.close(fetch_tx)

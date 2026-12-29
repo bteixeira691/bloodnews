@@ -322,32 +322,34 @@ pub fn fetch_worker(
     cfg: Config,
     secrets: ApiSecrets,
     start_refresh: bool,
-    child_env: Vec<str>,
+    browser_env: Vec<str>,
+    gh_env: Vec<str>,
 ) needs { terminal.TermWakeSys, http.Client, std.sys.Process, std.tasks.Tasks, sql.Db, std.sys.Clock, std.sys.Fs } {
     let vault_root = cfg.vault_root.clone()
     let max_items = cfg.max_items
     let live_cfg = cfg.clone()
     let live_secrets = secrets.clone()
-    let live_env = child_env.clone()
+    let live_browser_env = browser_env.clone()
+    let live_gh_env = gh_env.clone()
     if start_refresh {
-        do_refresh(live_cfg.clone(), live_secrets.clone(), tx, waker, live_env.clone())
+        do_refresh(live_cfg.clone(), live_secrets.clone(), tx, waker, live_gh_env.clone())
     }
     while true {
         let cmd = try { rx.recv()? } catch { _ => break }
         match cmd {
-            .Refresh => do_refresh(live_cfg.clone(), live_secrets.clone(), tx, waker, live_env.clone()),
+            .Refresh => do_refresh(live_cfg.clone(), live_secrets.clone(), tx, waker, live_gh_env.clone()),
             .UpdateConfig { cfg: new_cfg } => { live_cfg = new_cfg },
             .UpdateSecrets { secrets: new_secrets } => { live_secrets = new_secrets },
-            .LoadArticle { id } => do_load_article(id, false, live_secrets.clone(), tx, waker, live_env.clone()),
-            .ReloadArticle { id } => do_load_article(id, true, live_secrets.clone(), tx, waker, live_env.clone()),
-            .LoadArticleImage { id, max_cols, max_rows } => do_load_article_image(id, max_cols, max_rows, live_secrets.clone(), tx, waker, live_env.clone()),
-            .LoadNativeImage { id, max_w, max_h } => do_load_native_image(id, max_w, max_h, live_secrets.clone(), tx, waker, live_env.clone()),
+            .LoadArticle { id } => do_load_article(id, false, live_secrets.clone(), tx, waker, live_gh_env.clone()),
+            .ReloadArticle { id } => do_load_article(id, true, live_secrets.clone(), tx, waker, live_gh_env.clone()),
+            .LoadArticleImage { id, max_cols, max_rows } => do_load_article_image(id, max_cols, max_rows, live_secrets.clone(), tx, waker, live_gh_env.clone()),
+            .LoadNativeImage { id, max_w, max_h } => do_load_native_image(id, max_w, max_h, live_secrets.clone(), tx, waker, live_gh_env.clone()),
             .OpenUrl { url } => {
-                let (ok, message) = open_url(url, live_env.clone())
+                let (ok, message) = open_url(url, live_browser_env.clone())
                 notify(tx, waker, Msg.Status { text: message, error: !ok })
             },
-            .LoadRepo { repo } => do_load_repo(repo, live_secrets.github_token.clone(), tx, waker, live_env.clone()),
-            .LoadRepoFile { repo, path, branch } => do_load_repo_file(repo, path, branch, live_secrets.github_token.clone(), tx, waker, live_env.clone()),
+            .LoadRepo { repo } => do_load_repo(repo, live_secrets.github_token.clone(), tx, waker, live_gh_env.clone()),
+            .LoadRepoFile { repo, path, branch } => do_load_repo_file(repo, path, branch, live_secrets.github_token.clone(), tx, waker, live_gh_env.clone()),
             .XCompliance => do_x_compliance(live_secrets.clone(), vault_root.clone(), max_items, live_cfg.retention_days, tx, waker),
         }
     }

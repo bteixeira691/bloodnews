@@ -1095,6 +1095,13 @@ test "desktop_token_manager_saves_clears_and_updates_worker" {
         // Save persists to the private file, clears the input, updates the fetch worker.
         desktop_update(mut st, DMsg.TokenEditStart { name: "X_BEARER_TOKEN".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
         assert st.token_edit_key == "X_BEARER_TOKEN"
+        desktop_update(mut st, DMsg.TokenAppend { text: "  abc 123\n".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.token_input == "abc123"
+        desktop_update(mut st, DMsg.TokenBackspace, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.token_input == "abc12"
+        desktop_update(mut st, DMsg.TokenPaste, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
+        assert st.token_input == "abc12"
+        assert !st.token_notice_ok
         desktop_update(mut st, DMsg.TokenInput { text: "  super-secret-token  ".clone() }, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
         desktop_update(mut st, DMsg.TokenSave, mut cmds, db_tx, fetch_tx, ai_tx, inbox)
         assert st.token_edit_key.is_empty()

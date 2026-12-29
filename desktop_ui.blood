@@ -3552,6 +3552,37 @@ fn dui_token_desc(key: str) -> str {
     return "".clone()
 }
 
+fn dui_token_field_input(e: ui.InputEvent) -> ui.Reply<DMsg> {
+    match e.kind {
+        .Down { button, .. } => {
+            if button is ui.Button.Left { return .Take }
+            return .Pass
+        },
+        .Text { text } => {
+            if text.is_empty() { return .Take }
+            return .Send(DMsg.TokenAppend { text: text.clone() })
+        },
+        .Key { key, repeat } => {
+            let _ = repeat
+            if e.mods.cmd || e.mods.ctrl {
+                match key {
+                    ui.KeyIn.Char { ch } => {
+                        if ch == 'v' || ch == 'V' { return .Send(DMsg.TokenPaste) }
+                        if ch == 'a' || ch == 'A' || ch == 'c' || ch == 'C' || ch == 'x' || ch == 'X' { return .Take }
+                    },
+                    _ => (),
+                }
+            }
+            match key {
+                ui.KeyIn.Backspace => return .Send(DMsg.TokenBackspace),
+                ui.KeyIn.Space | ui.KeyIn.Delete => return .Take,
+                _ => return .Pass,
+            }
+        },
+        _ => return .Pass,
+    }
+}
+
 fn dui_tokens_body(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
     let intro_st = v.style(ui.Style {
         font: ui.Font { line_height: 17.0, ..ui.Font.sized(11.5, ui.FACE_REGULAR) }
@@ -3588,26 +3619,35 @@ fn dui_tokens_body(state: DState, mut v: ui.View<DMsg>, p: DuiPalette) {
         radius: 8.0
         pad: ui.Insets.xy(10.0, 0.0)
         font: ui.Font.sized(12.5, ui.FACE_REGULAR)
-        color: .Some(p.field_bg)
+        color: .Some(p.text)
+    })
+    let masked_st = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_MONO)
+        color: .Some(p.text)
+    })
+    let placeholder_st = v.style(ui.Style {
+        font: ui.Font.sized(12.5, ui.FACE_REGULAR)
+        color: .Some(p.subtle)
     })
     v.col("tokens_body", ui.Box { w: .Fill, h: .Hug, gap: 9.0 }, |mut v| {
         v.text("tokens_intro", "Manage API credentials here. Values are never shown after saving; they live in the private 0600 secrets file, never in config.toml. Environment variables override saved values and take precedence.", intro_st)
         if !state.token_edit_key.is_empty() {
             let key = state.token_edit_key.clone()
-            let field_spec = ui.FieldSpec {
-                w: .Fill
-                h: .Fixed { pt: 36.0 }
-                style: field_st
-                font: .Some(ui.Font.sized(12.5, ui.FACE_MONO))
-            }
             v.col("token_edit_panel", ui.Box { w: .Fill, h: .Hug, gap: 6.0, style: row_st }, |mut v| {
                 v.text("edit_title", "Set ${key}", title_st)
                 v.text("edit_desc", dui_token_desc(key.clone()), desc_st)
-                v.field("token_value", "Paste token value (masked)", state.token_input, field_spec, |move text| DMsg.TokenInput { text })
+                v.row("token_field", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, style: field_st }, |mut v| {
+                    if state.token_input.is_empty() {
+                        v.text("placeholder", "Paste or type a token (hidden)", placeholder_st)
+                    } else {
+                        v.text("masked", token_mask_text(state.token_input.clone()), masked_st)
+                    }
+                })
+                v.on_input(|move e| dui_token_field_input(e))
                 v.row("edit_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
                     dui_btn(mut v, p, "token_save", "Save token", .Primary, DMsg.TokenSave)
                     dui_btn(mut v, p, "token_cancel", "Cancel", .Secondary, DMsg.TokenCancel)
-                    v.text_box("edit_hint", "Value is hidden while typing; use Backspace to clear it.", .Fill, .Hug, small_note)
+                    v.text_box("edit_hint", "Hidden while typing · paste or type · Backspace deletes", .Fill, .Hug, small_note)
                 })
             })
         } else {

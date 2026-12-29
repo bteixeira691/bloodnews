@@ -268,6 +268,30 @@ test "desktop_ui_draws_x_sources_and_compliance_button" {
     assert source_label_for(Item { source: "x:list:456".clone() }) == "x list 456"
 }
 
+test "desktop_ui_token_field_masks_and_caps_values" {
+    assert token_mask_text("secret-token".clone()) == "••••••••••••"
+    assert !token_mask_text("secret-token".clone()).contains("secret")
+    let long = "a".repeat(60u64)
+    let masked = token_mask_text(long)
+    assert masked.contains("…")
+    assert !masked.contains("a")
+
+    assert token_input_append("abc".clone(), "  de\nf\t".clone()) == "abcdef"
+    assert token_input_append("abc".clone(), "é".clone()) == "abc"
+    let chunk = "x".repeat(5000u64)
+    let capped = token_input_append("".clone(), chunk)
+    assert capped.len() == TOKEN_INPUT_MAX_BYTES
+    assert token_input_backspace("abc".clone()) == "ab"
+    assert token_input_backspace("".clone()) == ""
+    assert token_input_backspace("aé".clone()) == "a"
+
+    let st = dui_t_state()
+    st.modal = DeskModal.Tokens
+    st.token_edit_key = "X_BEARER_TOKEN".clone()
+    st.token_input = "super-secret-token".clone()
+    assert draw_once(st) > 0u64
+}
+
 test "desktop_ui_draws_api_tokens_modal_states" {
     let idle = dui_t_state()
     idle.modal = DeskModal.Tokens
