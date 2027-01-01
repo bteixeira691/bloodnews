@@ -51,17 +51,17 @@ Download the latest build from the [Releases page](https://github.com/bteixeira6
 
 ```sh
 cd ~/Downloads
-curl -fLO https://github.com/bteixeira691/bloodnews/releases/latest/download/bloodnews-0.1.0-macos-arm64.zip
+curl -fLO https://github.com/bteixeira691/bloodnews/releases/latest/download/bloodnews-0.1.1-macos-arm64.zip
 curl -fLO https://github.com/bteixeira691/bloodnews/releases/latest/download/SHA256SUMS.txt
 shasum -a 256 -c SHA256SUMS.txt
-unzip bloodnews-0.1.0-macos-arm64.zip
+unzip bloodnews-0.1.1-macos-arm64.zip
 mv Bloodnews.app /Applications/
 open /Applications/Bloodnews.app
 ```
 
-The first launch opens the setup wizard. The current `v0.1.0` build is **ad-hoc signed, not notarized** until an Apple Developer ID and notarization profile are configured. If Gatekeeper warns on first launch, use **Right-click → Open** for `Bloodnews.app`; do not disable Gatekeeper globally. See [docs/release.md](docs/release.md) for the signed/notarized release procedure.
+The first launch opens the setup wizard. The current `v0.1.1` build is **ad-hoc signed, not notarized** until an Apple Developer ID and notarization credentials are configured for the release workflow. If Gatekeeper warns on first launch, use **Right-click → Open** for `Bloodnews.app`; do not disable Gatekeeper globally. See [docs/release.md](docs/release.md) for the signed/notarized release procedure.
 
-**Supported release target:** macOS 15+ arm64. Linux source builds need Clang 19+, a Vulkan driver, `wgpu-native` v29 in `/usr/local` and the `pkg/ui` Linux dependencies; CI also packages Linux x86-64 and Windows x86-64 tarballs/zip from the same commit, but both are experimental and not part of the signed release. Windows builds need the Windows Blood toolchain and Visual Studio Build Tools with the C++ desktop workload and Windows SDK.
+**Release targets:** macOS 15+ arm64 is the primary supported target. Each tagged release also publishes experimental Linux x86-64 and Windows x86-64 archives built from the same commit.
 
 ## Build from source
 
@@ -93,9 +93,34 @@ scripts/package-macos.sh
 
 Store notarization credentials once with `xcrun notarytool store-credentials <profile>` and pass the profile as `NOTARY_PROFILE`; alternatively set `NOTARY_APPLE_ID` and `NOTARY_TEAM_ID` and `notarytool` prompts securely. The script never accepts a notarization password on the command line. The release binary currently targets macOS 15+ arm64; build on the matching architecture.
 
-### Linux tarball
+### Linux tarball (experimental)
 
-Linux needs Clang 19+, a Vulkan driver and the `pkg/ui` development packages (Wayland, XCB, xkbcommon, FreeType, HarfBuzz, Fontconfig, optional D-Bus), plus `wgpu-native` v29 for GPU rendering. `pkg/ui` requires wgpu-native headers and `libwgpu_native.so` under `/usr/local`; Arch's packages do not provide it, so unpack the release there. On Arch:
+#### Install the release tarball
+
+Linux needs a Vulkan driver and the `pkg/ui` runtime libraries (Wayland, XCB, xkbcommon, FreeType, HarfBuzz, Fontconfig, optional D-Bus). Download the latest release tarball and verify it against the published checksum:
+
+```sh
+cd ~/Downloads
+curl -fLO https://github.com/bteixeira691/bloodnews/releases/latest/download/bloodnews-0.1.1-linux-x86_64.tar.gz
+curl -fLO https://github.com/bteixeira691/bloodnews/releases/latest/download/SHA256SUMS.txt
+sha256sum -c SHA256SUMS.txt
+tar -xzf bloodnews-0.1.1-linux-x86_64.tar.gz
+cd bloodnews-0.1.1-linux-x86_64
+install -Dm755 bin/bloodnews ~/.local/bin/bloodnews
+install -Dm755 lib/libwgpu_native.so ~/.local/lib/libwgpu_native.so
+install -Dm644 share/applications/bloodnews.desktop ~/.local/share/applications/bloodnews.desktop
+install -Dm644 share/icons/hicolor/256x256/apps/bloodnews.png ~/.local/share/icons/hicolor/256x256/apps/bloodnews.png
+```
+
+On Arch, install the runtime libraries with:
+
+```sh
+sudo pacman -S --needed vulkan-radeon wayland libxkbcommon libxcb freetype2 harfbuzz fontconfig dbus
+```
+
+#### Build from source
+
+Building the Linux package needs Clang 19+, a Vulkan driver and the `pkg/ui` development packages (Wayland, XCB, xkbcommon, FreeType, HarfBuzz, Fontconfig, optional D-Bus), plus `wgpu-native` v29 for GPU rendering. `pkg/ui` requires wgpu-native headers and `libwgpu_native.so` under `/usr/local`; Arch's packages do not provide it, so unpack the release there. On Arch:
 
 ```sh
 sudo pacman -S --needed clang vulkan-radeon wayland libxkbcommon libxcb \
@@ -107,20 +132,26 @@ sudo ldconfig
 scripts/package-linux.sh
 ```
 
-The script builds with a temporary `BLOOD_CC` wrapper pointing at `/usr/local` (or `$WGPU_NATIVE_PREFIX`), bundles `lib/libwgpu_native.so`, the desktop entry and the icon, and writes `dist/bloodnews-<version>-linux-x86_64.tar.gz`. The binary uses the relative rpath `$ORIGIN/../lib`, so installing under `~/.local` works without touching system paths (keep `bin/` and `lib/` as siblings):
-
-```sh
-tar -xzf dist/bloodnews-0.1.0-linux-x86_64.tar.gz
-cd bloodnews-0.1.0-linux-x86_64
-install -Dm755 bin/bloodnews ~/.local/bin/bloodnews
-install -Dm755 lib/libwgpu_native.so ~/.local/lib/libwgpu_native.so
-install -Dm644 share/applications/bloodnews.desktop ~/.local/share/applications/bloodnews.desktop
-install -Dm644 share/icons/hicolor/256x256/apps/bloodnews.png ~/.local/share/icons/hicolor/256x256/apps/bloodnews.png
-```
+The script builds with a temporary `BLOOD_CC` wrapper pointing at `/usr/local` (or `$WGPU_NATIVE_PREFIX`), bundles `lib/libwgpu_native.so`, the desktop entry and the icon, and writes `dist/bloodnews-<version>-linux-x86_64.tar.gz`. The binary uses the relative rpath `$ORIGIN/../lib`, so installing under `~/.local` works without touching system paths (keep `bin/` and `lib/` as siblings).
 
 Without `wgpu-native` the build still succeeds headless (tests and `--version` work), but opening the window returns code 2.
 
-### Windows zip
+### Windows zip (experimental)
+
+#### Install the release zip
+
+```powershell
+cd $HOME\Downloads
+curl.exe -fLO https://github.com/bteixeira691/bloodnews/releases/latest/download/bloodnews-0.1.1-windows-x86_64.zip
+curl.exe -fLO https://github.com/bteixeira691/bloodnews/releases/latest/download/SHA256SUMS.txt
+$expected = (Select-String -Path SHA256SUMS.txt -Pattern 'bloodnews-0.1.1-windows-x86_64.zip').Line.Split(' ')[0]
+$actual = (Get-FileHash bloodnews-0.1.1-windows-x86_64.zip -Algorithm SHA256).Hash.ToLower()
+if ($actual -ne $expected) { throw 'SHA-256 checksum mismatch' }
+Expand-Archive bloodnews-0.1.1-windows-x86_64.zip -DestinationPath .
+.\bloodnews-0.1.1-windows-x86_64\bloodnews.exe
+```
+
+#### Build from source
 
 Requires the Windows Blood toolchain, Clang and `lld-link` plus Visual Studio Build Tools with the C++ desktop workload and a Windows SDK (the `pkg/ui` Windows shell uses Win32, Direct3D 12 and DirectWrite, with no extra runtime DLLs):
 
@@ -129,7 +160,7 @@ blood pkg fetch
 ./scripts/package-windows.ps1
 ```
 
-The script builds `bloodnews.exe`, verifies `--version`, and writes `dist/bloodnews-<version>-windows-x86_64.zip`. CI builds and uploads macOS, Linux x86-64 and Windows x86-64 artifacts for every push.
+The script builds `bloodnews.exe`, verifies `--version`, and writes `dist/bloodnews-<version>-windows-x86_64.zip`. CI builds all three platforms on pushes to `main` and pull requests; pushing a `v*` tag runs `.github/workflows/release.yml`, rebuilds the archives, generates `SHA256SUMS.txt`, and publishes the GitHub Release.
 
 <p align="center">
   <img src="assets/icon-256.png" alt="bloodnews app icon" width="88">
@@ -475,7 +506,7 @@ scripts/verify.sh
 
 Dependencies include the Blood `ui`, `ui.app`, and `motion` packages at lockfile version `v0.0.25` (native GPU UI, dialogs/buttons/spinners, runner loop, spring motion). Tests cover extraction, routing, config/TOML editing, secrets permissions, AI commands, ranking, vault notes, X parsing/cursors/errors/compliance, desktop update logic, headless desktop drawing of every pane/modal, setup wizard logic and worker boundaries. `BLOODNEWS_HOME=/tmp/dir` keeps live verification isolated from your real config, DB and vault.
 
-Dependencies are locked in `package.lock`; CI (`.github/workflows/ci.yml`) pins Node 24-compatible actions to commit SHAs, runs gitleaks over the working tree and git history, installs Blood 0.0.25 from its checksum-verified release archive, runs `blood pkg fetch`, checks and tests, then builds and uploads the macOS app bundle plus experimental Linux x86-64 and Windows x86-64 archives.
+Dependencies are locked in `package.lock`; CI (`.github/workflows/ci.yml`) pins Node 24-compatible actions to commit SHAs, runs gitleaks over the working tree and git history, installs Blood 0.0.25 from its checksum-verified release archive, runs `blood pkg fetch`, checks and tests, then builds and uploads the macOS app bundle plus experimental Linux x86-64 and Windows x86-64 archives. Release tags run `.github/workflows/release.yml` to publish the same artifacts with checksums; set the macOS signing/notarization repository secrets documented in [docs/release.md](docs/release.md) to produce a Developer ID signed and notarized bundle.
 
 See [SECURITY.md](SECURITY.md) for private vulnerability reporting and the secret-handling model, and [docs/release.md](docs/release.md) for the signed/notarized release checklist.
 

@@ -2,7 +2,7 @@ namespace bloodnews
 
 /// Application identity used in HTTP headers and terminal titles.
 pub const APP_NAME: str = "bloodnews"
-pub const APP_VERSION: str = "0.1.0"
+pub const APP_VERSION: str = "0.1.1"
 pub const USER_AGENT: str = "bloodnews/0.1"
 
 /// One normalized item as produced by a source adapter, before it touches the DB.

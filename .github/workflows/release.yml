@@ -1,0 +1,291 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: 0.0.25
+  BLOOD_LINUX_SHA256: 0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84
+  BLOOD_MACOS_SHA256: d480f13c805a11a829297fd5dcc9cb0cef71fbcbbacae87725dd3edaabdbe566
+  BLOOD_WINDOWS_SHA256: 5a1b0c39c73243f5371d05e60f9f9880255f1d8e3b5069a86c4c77f4bf81b914
+  WGPU_NATIVE_VERSION: 29.0.1.1
+  WGPU_NATIVE_LINUX_SHA256: 95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    outputs:
+      signed: ${{ steps.signing.outputs.signed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install pinned Blood toolchain
+        run: |
+          set -euo pipefail
+          url="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-macos-arm64.tar.gz"
+          archive="$(mktemp)"
+          curl -fsSL --http1.1 --retry 6 --retry-all-errors --retry-delay 3 --retry-max-time 180 "$url" -o "$archive"
+          echo "${BLOOD_MACOS_SHA256}  ${archive}" | shasum -a 256 -c -
+          toolchain="$HOME/.blood/toolchains/v${BLOOD_VERSION}"
+          mkdir -p "$toolchain" "$HOME/.blood/bin"
+          tar -xzf "$archive" -C "$toolchain"
+          rm -f "$archive"
+          ln -sfn "$toolchain" "$HOME/.blood/default"
+          ln -sfn "$toolchain/blood" "$HOME/.blood/bin/blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Check and test
+        run: |
+          blood pkg fetch
+          blood check --all-errors
+          blood test
+
+      - name: Configure macOS signing and notarization
+        id: signing
+        env:
+          MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${MACOS_CERTIFICATE_P12:-}" ]]; then
+            echo "==> No MACOS_CERTIFICATE_P12 secret configured; building an ad-hoc signed macOS archive"
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ -z "${NOTARY_KEY_P8:-}" || -z "${NOTARY_KEY_ID:-}" || -z "${NOTARY_ISSUER:-}" ]]; then
+            echo "MACOS_CERTIFICATE_P12 is configured but NOTARY_KEY_P8, NOTARY_KEY_ID, and NOTARY_ISSUER are required for a notarized release" >&2
+            exit 1
+          fi
+
+          cert="$RUNNER_TEMP/bloodnews-cert.p12"
+          python3 - "$cert" <<'PY'
+          import base64
+          import os
+          import sys
+
+          data = os.environ["MACOS_CERTIFICATE_P12"]
+          with open(sys.argv[1], "wb") as handle:
+              handle.write(base64.b64decode(data))
+          PY
+          chmod 600 "$cert"
+
+          keychain="$RUNNER_TEMP/bloodnews-signing.keychain-db"
+          keychain_password="$(openssl rand -hex 24)"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$cert" -P "$MACOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
+          security list-keychain -d user -s "$keychain"
+
+          identity="${MACOS_SIGNING_IDENTITY:-}"
+          if [[ -z "$identity" ]]; then
+            identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(.*\)"/\1/p' | head -n1)"
+          fi
+          if [[ -z "$identity" ]]; then
+            echo "No Developer ID Application signing identity found after importing MACOS_CERTIFICATE_P12" >&2
+            exit 1
+          fi
+
+          notary_key="$RUNNER_TEMP/AuthKey.p8"
+          printf '%s' "$NOTARY_KEY_P8" > "$notary_key"
+          chmod 600 "$notary_key"
+
+          {
+            echo "CODESIGN_IDENTITY=$identity"
+            echo "NOTARY_KEY=$notary_key"
+            echo "NOTARY_KEY_ID=$NOTARY_KEY_ID"
+            echo "NOTARY_ISSUER=$NOTARY_ISSUER"
+            echo "REQUIRE_SIGNED=1"
+            echo "REQUIRE_NOTARIZED=1"
+          } >> "$GITHUB_ENV"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Package macOS app bundle
+        run: scripts/package-macos.sh
+
+      - name: Upload macOS app bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bloodnews-macos-arm64
+          path: dist/bloodnews-*-macos-*.zip
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Linux build dependencies
+        run: |
+          set -euo pipefail
+          sudo install -d /etc/apt/keyrings
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key | sudo gpg --dearmor -o /etc/apt/keyrings/llvm.gpg
+          echo "deb [signed-by=/etc/apt/keyrings/llvm.gpg] http://apt.llvm.org/noble/ llvm-toolchain-noble-19 main" | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y clang-19 libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev libvulkan1 mesa-vulkan-drivers
+          sudo ln -sf "$(command -v clang-19)" /usr/local/bin/clang
+
+      - name: Install wgpu-native
+        run: |
+          set -euo pipefail
+          url="https://github.com/gfx-rs/wgpu-native/releases/download/v${WGPU_NATIVE_VERSION}/wgpu-linux-x86_64-release.zip"
+          archive="$(mktemp)"
+          curl -fsSL --http1.1 --retry 6 --retry-all-errors --retry-delay 3 --retry-max-time 180 "$url" -o "$archive"
+          echo "${WGPU_NATIVE_LINUX_SHA256}  ${archive}" | sha256sum -c -
+          sudo unzip -q "$archive" -d /usr/local
+          rm -f "$archive"
+          sudo ldconfig
+
+      - name: Install pinned Blood toolchain
+        run: |
+          set -euo pipefail
+          url="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          archive="$(mktemp)"
+          curl -fsSL --http1.1 --retry 6 --retry-all-errors --retry-delay 3 --retry-max-time 180 "$url" -o "$archive"
+          echo "${BLOOD_LINUX_SHA256}  ${archive}" | sha256sum -c -
+          toolchain="$HOME/.blood/toolchains/v${BLOOD_VERSION}"
+          mkdir -p "$toolchain" "$HOME/.blood/bin"
+          tar -xzf "$archive" -C "$toolchain"
+          rm -f "$archive"
+          ln -sfn "$toolchain" "$HOME/.blood/default"
+          ln -sfn "$toolchain/blood" "$HOME/.blood/bin/blood"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" --version
+
+      - name: Check and test
+        run: |
+          blood pkg fetch
+          blood check --all-errors
+          blood test
+
+      - name: Package Linux tarball
+        env:
+          CLANG: clang-19
+        run: scripts/package-linux.sh
+
+      - name: Upload Linux tarball
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bloodnews-linux-x86_64
+          path: dist/bloodnews-*-linux-*.tar.gz
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install pinned Blood toolchain
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $url = "https://github.com/anomalyco/blood/releases/download/v${env:BLOOD_VERSION}/blood-${env:BLOOD_VERSION}-windows-x86_64.zip"
+          $archive = Join-Path $env:RUNNER_TEMP 'blood.zip'
+          curl.exe -fsSL --http1.1 --retry 6 --retry-all-errors --retry-delay 3 --retry-max-time 180 $url -o $archive
+          $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:BLOOD_WINDOWS_SHA256) {
+            throw "Blood toolchain checksum mismatch: $hash"
+          }
+          $toolchain = Join-Path $env:USERPROFILE ".blood\toolchains\v${env:BLOOD_VERSION}"
+          Expand-Archive -Path $archive -DestinationPath $toolchain -Force
+          Remove-Item $archive
+          Add-Content -Path $env:GITHUB_PATH -Value (Join-Path $toolchain 'bin')
+          & (Join-Path $toolchain 'bin\blood.exe') --version
+
+      - name: Check and package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          blood pkg fetch
+          if ($LASTEXITCODE -ne 0) { throw 'blood pkg fetch failed' }
+          blood check --all-errors
+          if ($LASTEXITCODE -ne 0) { throw 'blood check failed' }
+          ./scripts/package-windows.ps1
+
+      - name: Upload Windows zip
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bloodnews-windows-x86_64
+          path: dist/bloodnews-*-windows-*.zip
+          if-no-files-found: error
+
+  publish:
+    needs: [macos, linux, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Verify tag matches application version
+        run: |
+          version="$(sed -n 's/^pub const APP_VERSION: str = "\([^"]*\)".*/\1/p' model.blood | head -n1)"
+          if [[ "v${version}" != "${GITHUB_REF_NAME}" ]]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match APP_VERSION ${version}" >&2
+            exit 1
+          fi
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        run: |
+          set -euo pipefail
+          cd dist
+          find . -maxdepth 1 -type f \( -name 'bloodnews-*.zip' -o -name 'bloodnews-*.tar.gz' \) -printf '%P\n' | sort | xargs sha256sum > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Write release notes
+        env:
+          MACOS_SIGNED: ${{ needs.macos.outputs.signed }}
+        run: |
+          set -euo pipefail
+          if [[ "$MACOS_SIGNED" == "true" ]]; then
+            macos_status="Developer ID signed and notarized"
+          else
+            macos_status="ad-hoc signed, not notarized (Gatekeeper requires Right-click → Open)"
+          fi
+          cat > release-notes.md <<EOF
+          ## bloodnews ${GITHUB_REF_NAME}
+
+          - macOS 15+ arm64: ${macos_status}
+          - Linux x86-64: experimental tarball with bundled \`libwgpu_native.so\`
+          - Windows x86-64: experimental zip
+          - Verify all downloads with \`SHA256SUMS.txt\`.
+
+          See [README.md](https://github.com/${GITHUB_REPOSITORY}#download-and-install) for install instructions.
+          EOF
+          cat release-notes.md
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(dist/bloodnews-*.zip dist/bloodnews-*.tar.gz dist/SHA256SUMS.txt)
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "bloodnews $GITHUB_REF_NAME" --notes-file release-notes.md --latest
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "${assets[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "bloodnews $GITHUB_REF_NAME" --notes-file release-notes.md --latest "${assets[@]}"
+          fi
