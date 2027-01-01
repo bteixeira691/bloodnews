@@ -407,9 +407,7 @@ fn desk_open_reader(mut s: DState, id: u64, mark_read: bool, db_tx: std.sync.Sin
     if mark_read && !was_read {
         let _ = db_tx.send(DbCmd.MarkRead { id })
     }
-    if empty {
-        let _ = fetch_tx.send(FetchCmd.LoadArticle { id })
-    }
+    let _ = fetch_tx.send(FetchCmd.LoadArticle { id })
     let _ = fetch_tx.send(FetchCmd.LoadNativeImage { id, max_w: NATIVE_IMAGE_MAX_W, max_h: NATIVE_IMAGE_MAX_H })
 }
 

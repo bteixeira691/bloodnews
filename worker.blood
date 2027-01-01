@@ -234,7 +234,8 @@ fn do_load_article(id: u64, force: bool, secrets: ApiSecrets, tx: std.sync.Sink<
     }
     let fetch_item = item.clone()
     fetch_item.content_text = "".clone()
-    let token = if item.source == "github" { github_token(secrets.github_token, child_env) } else { "".clone() }
+    let is_github = item.source == "github" || !github_repo_from_url(item.url.clone()).is_empty()
+    let token = if is_github { github_token(secrets.github_token, child_env) } else { "".clone() }
     match load_article(fetch_item, token) {
         .Ok(text) => {
             let _ = try {
@@ -257,7 +258,8 @@ fn do_load_article_image(id: u64, max_cols: u64, max_rows: u64, secrets: ApiSecr
         notify(tx, waker, Msg.ReaderImage { id, image: ImageBlock {}, error: .None })
         return
     }
-    let token = if item.source == "github" { github_token(secrets.github_token, child_env) } else { "".clone() }
+    let is_github = item.source == "github" || !github_repo_from_url(item.url.clone()).is_empty()
+    let token = if is_github { github_token(secrets.github_token, child_env) } else { "".clone() }
     let url = match load_article_image(item, token) {
         .Ok(u) => u,
         .Err(_) => "".clone(),
@@ -281,7 +283,8 @@ fn do_load_native_image(id: u64, max_w: u32, max_h: u32, secrets: ApiSecrets, tx
         notify(tx, waker, Msg.NativeImage { id, url: "".clone(), image: NativeImage {}, error: .Some("item not found".clone()) })
         return
     }
-    let token = if item.source == "github" { github_token(secrets.github_token, child_env) } else { "".clone() }
+    let is_github = item.source == "github" || !github_repo_from_url(item.url.clone()).is_empty()
+    let token = if is_github { github_token(secrets.github_token, child_env) } else { "".clone() }
     let url = match load_article_image(item, token) {
         .Ok(u) => u,
         .Err(e) => {

@@ -16,9 +16,11 @@ test "extract_html_drops_chrome_decodes_and_keeps_breaks" {
     assert text.contains("Heading")
     assert text.contains("First & paragraph")
     assert text.contains("Second paragraph <3")
-    assert text.contains("One item")
-    assert text.contains("Two item")
-    assert text.contains("preformatted text")
+    assert text.contains("# Heading")
+    assert text.contains("- One item")
+    assert text.contains("- Two item")
+    assert text.contains("```")
+    assert text.contains("preformatted   text")
     assert !text.contains("var x")
     assert !text.contains("color: red")
     assert !text.contains("Nav junk")
@@ -86,7 +88,7 @@ test "extract_load_article_devto_markdown" {
             topics: Vec.new<str>(),
         }
         let text = try { load_article(item, "")? } catch { e => fail ConfigError { message: e.message } }
-        assert text == "Heading\n\nBody text"
+        assert text == "# Heading\n\nBody text"
     }
 }
 
@@ -100,8 +102,31 @@ test "extract_load_article_github_readme" {
             topics: Vec.new<str>(),
         }
         let text = try { load_article(item, "tok")? } catch { e => fail ConfigError { message: e.message } }
-        assert text == "Widget\n\nReadme body"
+        assert text == "# Widget\n\nReadme body"
     }
+}
+
+test "extract_load_article_github_url_from_other_source" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/repos/DavidBellamy/claude-sift-beacon-evidence/readme", 200, "# Evidence\n\n| File | Size |\n| --- | --- |\n| `a` | 1 B |")
+        let item = Item {
+            source: "hackernews",
+            url: "https://github.com/DavidBellamy/claude-sift-beacon-evidence",
+            topics: Vec.new<str>(),
+        }
+        let text = try { load_article(item, "tok")? } catch { e => fail ConfigError { message: e.message } }
+        assert text.contains("# Evidence")
+        assert text.contains("| File | Size |")
+    }
+}
+
+test "extract_html_preserves_reader_structure" {
+    let src = "<article><h1>Title</h1><p>Intro <strong>bold</strong>.</p><ul><li>One</li><li>Two</li></ul><blockquote>Quoted</blockquote><pre>fn main() {\n    let x = 1;\n}</pre></article>"
+    let out = extract_html_text(src)
+    assert out.contains("# Title")
+    assert out.contains("- One")
+    assert out.contains("> Quoted")
+    assert out.contains("```\nfn main() {\n    let x = 1;\n}\n```")
 }
 
 test "extract_load_article_html_and_short_page" {

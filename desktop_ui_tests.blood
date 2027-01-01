@@ -554,6 +554,52 @@ test "desktop_ui_draws_toast_loading_skeleton_and_new_badge" {
     assert draw_once(toast) > 0u64
 }
 
+test "desktop_ui_markdown_blocks_parse_readme_structure" {
+    let md = "# Raw Claude Desktop Cache Evidence\n\nIntro paragraph starts here\nand continues on the next line with **bold** text.\n\n> **Context:** Anthropic lists Sift as a subprocessor.\n\n## Files Included\n\n| File | Size | SHA-256 | What It Contains |\n| :--- | ---: | :--- | :--- |\n| `198745b96454e578_0` | 6,437 B | `ccc793dd` | Raw `HTTP/1.1 200` beacon response. |\n| `2fc9766c30157916_0` | 25,301 B | `6c5d3224` | Raw cached script. |\n\n- first item\n- second item\n\n```bash\nshasum -a 256 -c SHA256SUMS.txt\n```\n"
+    let blocks = dui_md_blocks(md)
+    let h1 = 0u64
+    let h2 = 0u64
+    let quotes = 0u64
+    let lists = 0u64
+    let codes = 0u64
+    let tables = 0u64
+    let table_rows = 0u64
+    let body = "".clone()
+    for b in blocks {
+        if b.kind == DuiMdKind.H1 { h1 += 1u64 }
+        if b.kind == DuiMdKind.H2 { h2 += 1u64 }
+        if b.kind == DuiMdKind.Quote { quotes += 1u64 }
+        if b.kind == DuiMdKind.ListItem { lists += 1u64 }
+        if b.kind == DuiMdKind.Code { codes += 1u64 }
+        if b.kind == DuiMdKind.Table {
+            tables += 1u64
+            table_rows = b.rows.len()
+        }
+        if b.kind == DuiMdKind.Body { body = b.text.clone() }
+    }
+    assert h1 == 1u64
+    assert h2 == 1u64
+    assert quotes == 1u64
+    assert lists == 2u64
+    assert codes == 1u64
+    assert tables == 2u64
+    assert table_rows == 2u64
+    assert body.contains("Intro paragraph starts here and continues on the next line")
+
+    let note = "*Note: If you share your own terminal output publicly, scrub `S=`, `ui=`, and `uu=` first (append `| sed -E 's/([?&](S|ui|uu)=)[^&]*/\\\\1<REDACTED>/g'`).*"
+    let note_blocks = dui_md_blocks(note)
+    assert note_blocks.len() == 1u64
+    assert note_blocks[0].text.contains("| sed -E")
+    assert note_blocks[0].text.contains("<REDACTED>")
+
+    let reader = dui_t_state()
+    reader.pane = DeskPane.Reader
+    reader.ui.mode = Mode.Reader
+    reader.ui.reader_item = .Some(1u64)
+    reader.ui.items[0].item.content_text = md
+    assert draw_once(reader) > 0u64
+}
+
 test "desktop_ui_story_excerpt_prefers_article_text" {
     let from_body = dui_t_item(70, "Story title", "hackernews", false, false, false)
     from_body.item.content_text = "Story title\n\nFirst paragraph of the article body.".clone()

@@ -465,12 +465,27 @@ fn extract_html_text_impl(src: str, keep_links: bool) -> str {
     return extract_stream_text(body, keep_links)
 }
 
+fn extract_heading_prefix(name: str) -> str {
+    if name == "h1" { return "# " }
+    if name == "h2" { return "## " }
+    if name == "h3" { return "### " }
+    if name == "h4" { return "#### " }
+    if name == "h5" { return "##### " }
+    if name == "h6" { return "###### " }
+    return ""
+}
+
+fn extract_is_heading_tag(name: str) -> bool {
+    return !extract_heading_prefix(name).is_empty()
+}
+
 fn extract_stream_text(src: str, keep_links: bool) -> str {
     let out = std.bytes.Bytes.with_capacity(src.len())
     let n = src.len()
     let i = 0u64
     let anchor_href = ""
     let anchor_start = 0u64
+    let in_pre = false
     while i < n {
         let b = src.byte(i)
         if b == '<' {
@@ -494,6 +509,24 @@ fn extract_stream_text(src: str, keep_links: bool) -> str {
             if name_start < n && is_ascii_alpha_b(src.byte(name_start)) {
                 let name = tag_name_at(src, name_start)
                 let tag_end = tag_end_after(src, name_start + name.len())
+                if in_pre {
+                    if name == "pre" && closing {
+                        out.push_byte('\n')
+                        out.push_str("```\n")
+                        in_pre = false
+                    } else if name == "br" {
+                        out.push_byte('\n')
+                    }
+                    i = tag_end
+                    continue
+                }
+                if name == "pre" && !closing {
+                    out.push_byte('\n')
+                    out.push_str("```\n")
+                    in_pre = true
+                    i = tag_end
+                    continue
+                }
                 if !closing {
                     if is_skip_tag(name) || tag_is_chrome(src[i..tag_end]) {
                         if is_void_tag(name) || tag_is_self_closing(src, i, tag_end) {
@@ -532,6 +565,39 @@ fn extract_stream_text(src: str, keep_links: bool) -> str {
                         }
                     }
                 }
+                if !closing && name == "hr" {
+                    out.push_byte('\n')
+                    out.push_str("---\n")
+                    i = tag_end
+                    continue
+                }
+                if closing {
+                    if extract_is_heading_tag(name) || name == "li" || name == "blockquote" {
+                        out.push_byte('\n')
+                        i = tag_end
+                        continue
+                    }
+                } else {
+                    let prefix = extract_heading_prefix(name)
+                    if !prefix.is_empty() {
+                        out.push_byte('\n')
+                        out.push_str(prefix)
+                        i = tag_end
+                        continue
+                    }
+                    if name == "li" {
+                        out.push_byte('\n')
+                        out.push_str("- ")
+                        i = tag_end
+                        continue
+                    }
+                    if name == "blockquote" {
+                        out.push_byte('\n')
+                        out.push_str("> ")
+                        i = tag_end
+                        continue
+                    }
+                }
                 if is_block_tag(name) {
                     out.push_byte('\n')
                 }
@@ -551,12 +617,34 @@ fn extract_stream_text(src: str, keep_links: bool) -> str {
     let raw = out.to_str() ?? ""
     let decoded = html.decode_entities(raw)
 
-    // Normalize lines: collapse spaces, trim, keep at most one blank line.
+    // Normalize lines: collapse spaces outside fenced code, keep at most one blank line.
     let clean = std.bytes.Bytes.with_capacity(decoded.len())
     let line = std.bytes.Bytes.with_capacity(256u64)
     let have_content = false
     let blanks = 0u64
+    let in_fence = false
     for raw_line in decoded.lines() {
+        let trimmed = raw_line.trim()
+        if trimmed.starts_with("```") {
+            if have_content {
+                clean.push_byte('\n')
+                if blanks > 0 { clean.push_byte('\n') }
+            }
+            clean.push_str("```")
+            have_content = true
+            blanks = 0
+            in_fence = !in_fence
+            continue
+        }
+        if in_fence {
+            let code_line = raw_line.trim_end()
+            if code_line.is_empty() { continue }
+            if have_content { clean.push_byte('\n') }
+            clean.push_str(code_line.clone())
+            have_content = true
+            blanks = 0
+            continue
+        }
         line.clear()
         let pending_space = false
         for j in 0..raw_line.len() {
@@ -620,6 +708,70 @@ struct DevArticleBody {
     body_markdown: Option<str>,
 }
 
+fn markdown_reader_text(md: str) -> str {
+    let trimmed = md.trim()
+    if trimmed.is_empty() { return "".clone() }
+    return cap_chars(trimmed.clone(), HTML_TEXT_CAP_CHARS)
+}
+
+fn valid_repo_url_part(s: str) -> bool {
+    if s.is_empty() || s.len() > 100u64 { return false }
+    if s == "." || s == ".." { return false }
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
+        if !ok { return false }
+    }
+    return true
+}
+
+/// Return `owner/repo` for a GitHub repository root URL, else an empty string.
+pub fn github_repo_from_url(url: str) -> str {
+    let t = url.trim()
+    let lower = lower_ascii_range(t, 0u64, t.len())
+    let rest = if lower.starts_with("https://github.com/") {
+        t[19..].clone()
+    } else if lower.starts_with("http://github.com/") {
+        t[18..].clone()
+    } else if lower.starts_with("https://www.github.com/") {
+        t[23..].clone()
+    } else {
+        return "".clone()
+    }
+    let end = rest.len()
+    let i = 0u64
+    while i < rest.len() {
+        let b = rest.byte(i)
+        if b == '?' || b == '#' {
+            end = i
+            break
+        }
+        i += 1
+    }
+    let path = rest[0..end].trim()
+    let mut_trim = path
+    while mut_trim.ends_with("/") {
+        mut_trim = mut_trim[0..mut_trim.len() - 1].trim()
+    }
+    if mut_trim.is_empty() { return "".clone() }
+    let slash = -1i64
+    let count = 0u64
+    for j in 0..mut_trim.len() {
+        if mut_trim.byte(j) == '/' {
+            slash = j.to_i64()
+            count += 1u64
+        }
+    }
+    if count != 1u64 || slash <= 0i64 { return "".clone() }
+    let owner = mut_trim[0..slash.to_u64()].clone()
+    let repo = mut_trim[slash.to_u64() + 1u64..].clone()
+    if repo.ends_with(".git") {
+        repo = repo[0..repo.len() - 4u64].clone()
+    }
+    if !valid_repo_url_part(owner) || !valid_repo_url_part(repo) { return "".clone() }
+    return "${owner}/${repo}"
+}
+
 /// Load the full text for one item. Prefilled content is returned as-is.
 pub fn load_article(item: Item, github_token: str) -> Result<str, ArticleError> needs { http.Client } {
     if source_is_x(item.source.clone()) {
@@ -628,12 +780,17 @@ pub fn load_article(item: Item, github_token: str) -> Result<str, ArticleError> 
     if !item.content_text.is_empty() {
         return .Ok(item.content_text.clone())
     }
-    if item.source == "github" && item.external_id.contains("/") {
-        let url = "https://api.github.com/repos/${item.external_id}/readme"
+    let repo_slug = if item.source == "github" && item.external_id.contains("/") {
+        item.external_id.trim().clone()
+    } else {
+        github_repo_from_url(item.url.clone())
+    }
+    if !repo_slug.is_empty() {
+        let url = "https://api.github.com/repos/${repo_slug}/readme"
         match http_get(url, github_token, "application/vnd.github.raw+json", ARTICLE_TIMEOUT_MS) {
             .Ok(resp) => if resp.status >= 200 && resp.status < 300 {
                 match response_text(resp) {
-                    .Ok(t) => if !t.trim().is_empty() { return .Ok(markdown_to_text(t)) },
+                    .Ok(t) => if !t.trim().is_empty() { return .Ok(markdown_reader_text(t)) },
                     .Err(_) => (),
                 }
             },
@@ -647,7 +804,7 @@ pub fn load_article(item: Item, github_token: str) -> Result<str, ArticleError> 
             .Ok(resp) => if resp.status >= 200 && resp.status < 300 {
                 match response_json<DevArticleBody>(resp) {
                     .Ok(body) => if body.body_markdown is .Some(md) && !md.trim().is_empty() {
-                        return .Ok(markdown_to_text(md.clone()))
+                        return .Ok(markdown_reader_text(md.clone()))
                     },
                     .Err(_) => (),
                 }

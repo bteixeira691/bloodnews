@@ -1157,12 +1157,14 @@ fn dui_spinner_row(mut v: ui.View<DMsg>, p: DuiPalette, key: str, label: str, co
 // ---------------------------------------------------------------------------
 
 @derive(Copy, Eq)
-pub enum DuiMdKind { H1, H2, H3, Body, Quote, Code, Rule }
+pub enum DuiMdKind { H1, H2, H3, Body, Quote, Code, Rule, ListItem, Table }
 
 pub struct DuiMdBlock {
     pub kind: DuiMdKind = DuiMdKind.Body
     pub text: str = ""
     pub height: f32 = 28.0
+    pub marker: str = ""
+    pub rows: Vec<Vec<str>> = Vec.new<Vec<str>>()
 }
 
 fn dui_est_lines(text: str, chars_per_line: u64) -> u64 {
@@ -1173,67 +1175,246 @@ fn dui_est_lines(text: str, chars_per_line: u64) -> u64 {
     return n
 }
 
+fn dui_md_heading_level(t: str) -> u64 {
+    let level = 0u64
+    while level < 6u64 && level < t.len() && t.byte(level) == '#' { level += 1u64 }
+    if level == 0u64 { return 0u64 }
+    if level >= t.len() { return level }
+    if t.byte(level) == ' ' || t.byte(level) == '\t' { return level }
+    return 0u64
+}
+
+fn dui_md_is_table_sep(line: str) -> bool {
+    let t = line.trim()
+    if !t.contains("|") || !t.contains("-") { return false }
+    let has_pipe = false
+    let has_dash = false
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b == '|' {
+            has_pipe = true
+        } else if b == '-' {
+            has_dash = true
+        } else if b != ':' && b != ' ' && b != '\t' {
+            return false
+        }
+    }
+    return has_pipe && has_dash
+}
+
+fn dui_md_split_row(line: str) -> Vec<str> {
+    let t = line.trim().clone()
+    let body = if t.starts_with("|") { t[1..].clone() } else { t.clone() }
+    let body2 = if !body.is_empty() && body.ends_with("|") { body[0..body.len() - 1u64].clone() } else { body.clone() }
+    let cells = Vec.new<str>()
+    for part in std.text.split(body2, "|") {
+        let raw = part.trim().clone()
+        if raw.is_empty() {
+            cells.push("".clone())
+        } else {
+            cells.push(dui_single_line(markdown_to_text(raw)))
+        }
+    }
+    return cells
+}
+
+fn dui_md_list_marker(t: str) -> (bool, str, str) {
+    if t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ") {
+        let rest = t[2..].trim().clone()
+        if rest.starts_with("[ ] ") {
+            return (true, "☐".clone(), rest[4..].trim().clone())
+        }
+        if rest.starts_with("[x] ") || rest.starts_with("[X] ") {
+            return (true, "☑".clone(), rest[4..].trim().clone())
+        }
+        return (true, "•".clone(), rest)
+    }
+    let d = 0u64
+    while d < t.len() && t.byte(d) >= '0' && t.byte(d) <= '9' { d += 1u64 }
+    if d >= 1u64 && d + 1u64 < t.len() && t.byte(d) == '.' && (t.byte(d + 1u64) == ' ' || t.byte(d + 1u64) == '\t') {
+        let marker = t[0..d + 1u64].clone()
+        let rest = t[d + 2u64..].trim().clone()
+        return (true, marker, rest)
+    }
+    return (false, "".clone(), "".clone())
+}
+
+fn dui_md_starts_block(t: str, next: str) -> bool {
+    if t.is_empty() { return true }
+    if t.starts_with("```") || t.starts_with("~~~") { return true }
+    if dui_md_heading_level(t.clone()) > 0u64 { return true }
+    if t.starts_with(">") { return true }
+    if dui_is_rule(t.clone()) { return true }
+    if dui_md_list_marker(t.clone()).0 { return true }
+    if t.contains("|") && dui_md_is_table_sep(next) { return true }
+    return false
+}
+
+fn dui_md_table_height(rows: Vec<Vec<str>>) -> f32 {
+    if rows.len() <= 1u64 { return 52.0 }
+    let total = 0.0
+    for r in 1..rows.len() {
+        let row = rows[r]
+        let fields = row.len().to_f32()
+        if fields <= 0.0 { continue }
+        let rh = 24.0 + 7.0 * (fields - 1.0) + 16.0 * fields
+        let rh2 = rh
+        for c in 0..row.len() {
+            rh2 += 20.0 * dui_est_lines(row[c].clone(), 60u64).to_f32()
+        }
+        total += rh2
+    }
+    return total
+}
+
 /// Parse markdown-ish text into display blocks with estimated heights, used for manual
 /// keyboard scrolling of the reader and brief panes.
 pub fn dui_md_blocks(text: str) -> Vec<DuiMdBlock> {
-    let out = Vec.with_capacity<DuiMdBlock>(32u64)
-    let in_code = false
+    let out = Vec.with_capacity<DuiMdBlock>(64u64)
+    let lines = Vec.with_capacity<str>(128u64)
     for raw in std.text.split(text, "\n") {
-        let line = raw.trim_end().clone()
+        lines.push(raw.trim_end().clone())
+    }
+    let i = 0u64
+    while i < lines.len() {
+        let line = lines[i].clone()
         let trimmed = line.trim().clone()
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_code = !in_code
+        if trimmed.is_empty() {
+            i += 1u64
             continue
         }
-        if in_code {
-            if trimmed.is_empty() { continue }
-            out.push(DuiMdBlock { kind: DuiMdKind.Code, text: line.clone(), height: 19.0 * dui_est_lines(line.clone(), 82u64).to_f32() + 7.0 })
-            continue
-        }
-        if trimmed.is_empty() { continue }
-        if dui_is_rule(trimmed.clone()) {
-            out.push(DuiMdBlock { kind: DuiMdKind.Rule, text: "".clone(), height: 8.0 })
-            continue
-        }
-        if trimmed.starts_with("#") {
-            let level = 0u64
-            while level < trimmed.len() && level < 6u64 && trimmed.byte(level) == '#' { level += 1u64 }
-            if level < trimmed.len() && trimmed.byte(level) == ' ' {
-                let rest = trimmed[level..].trim().clone()
-                let clean = dui_single_line(markdown_to_text(rest))
-                if !clean.is_empty() {
-                    if level <= 1u64 {
-                        out.push(DuiMdBlock { kind: DuiMdKind.H1, text: clean.clone(), height: 27.0 * dui_est_lines(clean.clone(), 30u64).to_f32() + 7.0 })
-                    } else if level == 2u64 {
-                        out.push(DuiMdBlock { kind: DuiMdKind.H2, text: clean.clone(), height: 24.0 * dui_est_lines(clean.clone(), 38u64).to_f32() + 7.0 })
-                    } else {
-                        out.push(DuiMdBlock { kind: DuiMdKind.H3, text: clean.clone(), height: 21.0 * dui_est_lines(clean.clone(), 44u64).to_f32() + 7.0 })
-                    }
-                    continue
+        let fence = if trimmed.starts_with("```") { "```" } else if trimmed.starts_with("~~~") { "~~~" } else { "" }
+        if !fence.is_empty() {
+            i += 1u64
+            let code_lines = Vec.new<str>()
+            while i < lines.len() {
+                let raw = lines[i].clone()
+                if raw.trim().starts_with(fence) {
+                    i += 1u64
+                    break
                 }
+                if !raw.trim().is_empty() { code_lines.push(raw.clone()) }
+                i += 1u64
             }
+            if code_lines.len() > 0u64 {
+                let visual = 0u64
+                for cl in code_lines {
+                    visual += dui_est_lines(cl.clone(), 88u64)
+                }
+                let code = std.text.join(code_lines, "\n")
+                out.push(DuiMdBlock { kind: .Code, text: code, height: 19.0 * visual.to_f32() + 19.0 })
+            }
+            continue
         }
-        if trimmed.starts_with(">") {
-            let rest = trimmed[1..].trim().clone()
+        if dui_is_rule(trimmed.clone()) {
+            out.push(DuiMdBlock { kind: .Rule, text: "".clone(), height: 8.0 })
+            i += 1u64
+            continue
+        }
+        let level = dui_md_heading_level(trimmed.clone())
+        if level > 0u64 {
+            let rest = if level < trimmed.len() { trimmed[level..].trim().clone() } else { "".clone() }
             let clean = dui_single_line(markdown_to_text(rest))
             if !clean.is_empty() {
-                out.push(DuiMdBlock { kind: DuiMdKind.Quote, text: "│  ${clean}", height: 21.0 * dui_est_lines(clean.clone(), 84u64).to_f32() + 7.0 })
+                if level <= 1u64 {
+                    out.push(DuiMdBlock { kind: .H1, text: clean.clone(), height: 27.0 * dui_est_lines(clean.clone(), 30u64).to_f32() + 7.0 })
+                } else if level == 2u64 {
+                    out.push(DuiMdBlock { kind: .H2, text: clean.clone(), height: 24.0 * dui_est_lines(clean.clone(), 38u64).to_f32() + 7.0 })
+                } else {
+                    out.push(DuiMdBlock { kind: .H3, text: clean.clone(), height: 21.0 * dui_est_lines(clean.clone(), 44u64).to_f32() + 7.0 })
+                }
+            }
+            i += 1u64
+            continue
+        }
+        if trimmed.starts_with(">") {
+            let quote = std.bytes.Bytes.with_capacity(256u64)
+            let first = true
+            while i < lines.len() {
+                let qt = lines[i].trim().clone()
+                if !qt.starts_with(">") { break }
+                let rest = qt[1..].trim().clone()
+                let clean = dui_single_line(markdown_to_text(rest))
+                if !clean.is_empty() {
+                    if !first { quote.push_byte(' ') }
+                    quote.push_str(clean)
+                    first = false
+                }
+                i += 1u64
+            }
+            let qtext = quote.to_str() ?? ""
+            if !qtext.is_empty() {
+                out.push(DuiMdBlock { kind: .Quote, text: qtext.clone(), height: 22.0 * dui_est_lines(qtext.clone(), 80u64).to_f32() + 30.0 })
             }
             continue
         }
-        let clean = markdown_to_text(trimmed.clone())
-        let joined = dui_single_line(clean)
-        if joined.is_empty() { continue }
-        out.push(DuiMdBlock { kind: DuiMdKind.Body, text: joined.clone(), height: 21.0 * dui_est_lines(joined.clone(), 86u64).to_f32() + 7.0 })
+        let next = if i + 1u64 < lines.len() { lines[i + 1u64].trim().clone() } else { "".clone() }
+        if trimmed.contains("|") && dui_md_is_table_sep(next) {
+            let header = dui_md_split_row(trimmed.clone())
+            if header.len() > 0u64 {
+                i += 2u64
+                while i < lines.len() {
+                    let rt = lines[i].trim().clone()
+                    if rt.is_empty() || !rt.contains("|") { break }
+                    if dui_md_is_table_sep(rt.clone()) {
+                        i += 1u64
+                        continue
+                    }
+                    let row = dui_md_split_row(rt)
+                    let pair = Vec.new<Vec<str>>()
+                    pair.push(header.clone())
+                    pair.push(row)
+                    let th = dui_md_table_height(pair.clone())
+                    out.push(DuiMdBlock { kind: .Table, rows: pair, height: th })
+                    i += 1u64
+                }
+            }
+            continue
+        }
+        let marker = dui_md_list_marker(trimmed.clone())
+        if marker.0 {
+            let clean = dui_single_line(markdown_to_text(marker.2))
+            if !clean.is_empty() {
+                out.push(DuiMdBlock { kind: .ListItem, text: clean.clone(), marker: marker.1, height: 22.0 * dui_est_lines(clean.clone(), 78u64).to_f32() + 6.0 })
+            }
+            i += 1u64
+            continue
+        }
+        let para = std.bytes.Bytes.with_capacity(256u64)
+        let first = true
+        while i < lines.len() {
+            let pt = lines[i].trim().clone()
+            if pt.is_empty() { break }
+            let nxt = if i + 1u64 < lines.len() { lines[i + 1u64].trim().clone() } else { "".clone() }
+            if !first && dui_md_starts_block(pt.clone(), nxt) { break }
+            if !first { para.push_byte(' ') }
+            para.push_str(pt)
+            first = false
+            i += 1u64
+        }
+        let raw_para = para.to_str() ?? ""
+        let clean = dui_single_line(markdown_to_text(raw_para))
+        if !clean.is_empty() {
+            out.push(DuiMdBlock { kind: .Body, text: clean.clone(), height: 22.0 * dui_est_lines(clean.clone(), 86u64).to_f32() + 8.0 })
+        }
     }
     return out
+}
+
+fn dui_md_label_lower(label: str) -> str {
+    return std.text.lower(label.trim().clone())
+}
+
+fn dui_md_label_is_mono(label: str) -> bool {
+    let l = dui_md_label_lower(label)
+    return l.contains("sha") || l.contains("hash") || l.contains("file") || l.contains("path") || l.contains("command") || l.contains("key") || l.contains("id")
 }
 
 fn dui_md_render_block(mut v: ui.View<DMsg>, p: DuiPalette, key: str, b: DuiMdBlock) {
     match b.kind {
         .H1 => {
             let st = v.style(ui.Style {
-                font: ui.Font { line_height: 27.0, ..ui.Font.sized(20.0, ui.FACE_SEMIBOLD) }
+                font: ui.Font { line_height: 27.0, ..ui.Font.sized(21.0, ui.FACE_SEMIBOLD) }
                 color: .Some(p.bright)
             })
             v.text(key, b.text, st)
@@ -1253,27 +1434,113 @@ fn dui_md_render_block(mut v: ui.View<DMsg>, p: DuiPalette, key: str, b: DuiMdBl
             v.text(key, b.text, st)
         },
         .Quote => {
+            let row_st = v.style(ui.Style {
+                bg: .Some(p.surface)
+                border_w: 1.0
+                border: .Some(p.border)
+                radius: 8.0
+                pad: ui.Insets { left: 13.0, right: 14.0, top: 10.0, bottom: 10.0 }
+            })
+            let bar_st = v.style(ui.Style { bg: .Some(p.accent), radius: 2.0 })
             let st = v.style(ui.Style {
-                font: ui.Font { line_height: 21.0, ..ui.Font.sized(14.5, ui.FACE_REGULAR) }
+                font: ui.Font { line_height: 22.0, ..ui.Font.sized(14.0, ui.FACE_REGULAR) }
                 color: .Some(p.muted)
             })
-            v.text(key, b.text, st)
+            v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 11.0, align: .Start, style: row_st }, |mut v| {
+                v.rect("bar", ui.Box { w: .Fixed { pt: 3.0 }, h: .Fill, style: bar_st })
+                v.decorative()
+                v.text("q", b.text, st)
+            })
         },
         .Code => {
+            let box_st = v.style(ui.Style {
+                bg: .Some(p.surface)
+                border_w: 1.0
+                border: .Some(p.border)
+                radius: 8.0
+                pad: ui.Insets { left: 12.0, right: 12.0, top: 10.0, bottom: 10.0 }
+            })
             let st = v.style(ui.Style {
                 font: ui.Font { line_height: 18.0, ..ui.Font.sized(12.5, ui.FACE_MONO) }
                 color: .Some(p.accent_soft)
             })
-            v.text(key, b.text, st)
+            v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 1.0, style: box_st }, |mut v| {
+                let n = 0u64
+                for raw in std.text.split(b.text.clone(), "\n") {
+                    if !raw.trim_end().is_empty() {
+                        v.text("c_${n}", raw, st)
+                        n += 1u64
+                    }
+                }
+            })
         },
         .Rule => {
             let st = v.style(ui.Style { bg: .Some(p.border) })
             v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st })
             v.decorative()
         },
+        .ListItem => {
+            let marker_st = v.style(ui.Style {
+                font: ui.Font { line_height: 22.0, ..ui.Font.sized(13.5, ui.FACE_MEDIUM) }
+                color: .Some(p.accent)
+            })
+            let body_st = v.style(ui.Style {
+                font: ui.Font { line_height: 22.0, ..ui.Font.sized(14.5, ui.FACE_REGULAR) }
+                color: .Some(p.body)
+            })
+            v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Start }, |mut v| {
+                v.col("mark", ui.Box { w: .Fixed { pt: 24.0 }, h: .Hug }, |mut v| {
+                    v.text("m", b.marker, marker_st)
+                })
+                v.text("t", b.text, body_st)
+            })
+        },
+        .Table => {
+            let header = if b.rows.len() > 0u64 { b.rows[0].clone() } else { Vec.new<str>() }
+            let row_st = v.style(ui.Style {
+                bg: .Some(p.card)
+                border_w: 1.0
+                border: .Some(p.border)
+                radius: 10.0
+                pad: ui.Insets.all(12.0)
+            })
+            let label_st = v.style(ui.Style {
+                font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD)
+                color: .Some(p.subtle)
+            })
+            let value_st = v.style(ui.Style {
+                font: ui.Font { line_height: 20.0, ..ui.Font.sized(13.5, ui.FACE_REGULAR) }
+                color: .Some(p.body)
+            })
+            let mono_st = v.style(ui.Style {
+                font: ui.Font { line_height: 20.0, ..ui.Font.sized(12.5, ui.FACE_MONO) }
+                color: .Some(p.accent_soft)
+            })
+            v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }, |mut v| {
+                for r in 1..b.rows.len() {
+                    let row = b.rows[r].clone()
+                    v.col("row_${r}", ui.Box { w: .Fill, h: .Hug, gap: 7.0, style: row_st }, |mut v| {
+                        for c in 0..header.len() {
+                            let label = if c < header.len() { header[c].clone() } else { "".clone() }
+                            let val = if c < row.len() { row[c].clone() } else { "".clone() }
+                            let show = if val.is_empty() { "—".clone() } else { val.clone() }
+                            let label_show = if label.trim().is_empty() { "FIELD ${c + 1u64}" } else { std.text.upper(label.clone()) }
+                            v.col("f_${c}", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                                v.text("lb", label_show, label_st)
+                                if dui_md_label_is_mono(label.clone()) {
+                                    v.text("val", show, mono_st)
+                                } else {
+                                    v.text("val", show, value_st)
+                                }
+                            })
+                        }
+                    })
+                }
+            })
+        },
         .Body => {
             let st = v.style(ui.Style {
-                font: ui.Font { line_height: 21.0, ..ui.Font.sized(14.5, ui.FACE_REGULAR) }
+                font: ui.Font { line_height: 22.0, ..ui.Font.sized(14.5, ui.FACE_REGULAR) }
                 color: .Some(p.body)
             })
             v.text(key, b.text, st)
@@ -1619,7 +1886,9 @@ pub fn dui_story_excerpt(item: Item) -> str {
         item.summary.clone()
     }
     if body.trim().is_empty() { return "".clone() }
-    return dui_clip(body, 150u64)
+    let plain = dui_single_line(markdown_to_text(body))
+    if plain.is_empty() { return "".clone() }
+    return dui_clip(plain, 150u64)
 }
 
 fn dui_story_row(uistate: UiState, mut v: ui.View<DMsg>, p: DuiPalette, item: Item, label: str, selected: bool, row_h: f32, is_new: bool) {
@@ -2132,9 +2401,11 @@ pub struct DuiReaderBlock {
     pub md_kind: DuiMdKind = DuiMdKind.Body
     pub text: str = ""
     pub height: f32 = 28.0
+    pub md: DuiMdBlock = DuiMdBlock {}
 }
 
 pub const DUI_READER_VIEW_PT: f32 = 480.0
+const DUI_READER_BLOCK_GAP: f32 = 10.0
 
 fn dui_ai_lines(text: str) -> u64 {
     let n = 0u64
@@ -2186,7 +2457,7 @@ pub fn dui_reader_blocks(state: DState, ix: u64) -> Vec<DuiReaderBlock> {
     if has_content {
         let body_text = dui_strip_leading_title(state.ui.items[ix].item.content_text.clone(), title.clone())
         for m in dui_md_blocks(body_text) {
-            out.push(DuiReaderBlock { kind: .Md, md_kind: m.kind, text: m.text.clone(), height: m.height })
+            out.push(DuiReaderBlock { kind: .Md, md_kind: m.kind, text: m.text.clone(), height: m.height, md: m.clone() })
         }
     } else if !state.ui.reader_loading {
         if has_summary {
@@ -2200,24 +2471,38 @@ pub fn dui_reader_blocks(state: DState, ix: u64) -> Vec<DuiReaderBlock> {
     return out
 }
 
-pub fn dui_reader_scroll_max_blocks(blocks: Vec<DuiReaderBlock>) -> u64 {
+fn dui_reader_scroll_max_for(blocks: Vec<DuiReaderBlock>, view_pt: f32) -> u64 {
     let n = blocks.len()
     if n == 0u64 { return 0u64 }
+    let limit = if std.f32.is_finite(view_pt) && view_pt > 40.0 { view_pt } else { DUI_READER_VIEW_PT }
     let acc = 0.0
     let include = 0u64
     let i = n
     while i > 0u64 {
-        i -= 1u64
-        acc += blocks[i].height
+        let ix = i - 1u64
+        let h = blocks[ix].height + DUI_READER_BLOCK_GAP
+        if include > 0u64 && acc + h > limit { break }
+        acc += h
         include += 1u64
-        if acc >= DUI_READER_VIEW_PT { break }
+        i = ix
     }
     if include >= n { return 0u64 }
     return n - include
 }
 
+pub fn dui_reader_scroll_max_blocks(blocks: Vec<DuiReaderBlock>) -> u64 {
+    return dui_reader_scroll_max_for(blocks, DUI_READER_VIEW_PT)
+}
+
+fn dui_reader_view_height(state: DState) -> f32 {
+    let h = if std.f32.is_finite(state.window_h) && state.window_h > 0.0 { state.window_h } else { 860.0 }
+    let avail = h - 250.0
+    if avail < 240.0 { return 240.0 }
+    return avail
+}
+
 pub fn dui_reader_scroll_max(state: DState, ix: u64) -> u64 {
-    return dui_reader_scroll_max_blocks(dui_reader_blocks(state, ix))
+    return dui_reader_scroll_max_for(dui_reader_blocks(state, ix), dui_reader_view_height(state))
 }
 
 pub fn dui_reader_scroll_page(state: DState, ix: u64) -> u64 {
@@ -2229,7 +2514,7 @@ pub fn dui_reader_scroll_page(state: DState, ix: u64) -> u64 {
     let count = 0u64
     let i = off
     while i < n && acc < 400.0 {
-        acc += blocks[i].height
+        acc += blocks[i].height + DUI_READER_BLOCK_GAP
         count += 1u64
         i += 1u64
     }
@@ -2310,7 +2595,7 @@ fn dui_reader_header_block(state: DState, mut v: ui.View<DMsg>, p: DuiPalette, i
 fn dui_reader_content(state: DState, mut v: ui.View<DMsg>, p: DuiPalette, ix: u64) {
     dui_reader_action_bar(state, mut v, p, ix)
     let blocks = dui_reader_blocks(state, ix)
-    let max_off = dui_reader_scroll_max_blocks(blocks)
+    let max_off = dui_reader_scroll_max(state, ix)
     let start = if state.ui.reader_offset > max_off { max_off } else { state.ui.reader_offset }
     let wrap_st = v.style(ui.Style {
         pad: ui.Insets { left: 24.0, right: 24.0, top: 22.0, bottom: 32.0 }
@@ -2350,7 +2635,7 @@ fn dui_reader_content(state: DState, mut v: ui.View<DMsg>, p: DuiPalette, ix: u6
                                     dui_skeleton_lines(mut v, p, "reader_skel", 4u64, 460.0)
                                 })
                             },
-                            .Md => dui_md_render_block(mut v, p, "rmd_${bi}", DuiMdBlock { kind: b.md_kind, text: b.text.clone(), height: b.height }),
+                            .Md => dui_md_render_block(mut v, p, "rmd_${bi}", b.md.clone()),
                             .Summary => {
                                 let note_st = v.style(ui.Style {
                                     font: ui.Font.sized(11.5, ui.FACE_REGULAR)

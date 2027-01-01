@@ -86,6 +86,13 @@ test "markdown_real_github_readme_shapes" {
     assert !out.contains("align=")
 }
 
+test "markdown_inline_code_with_pipe_is_not_truncated" {
+    let md = "*Note: scrub `S=`, `ui=`, and `uu=` first (append `| sed -E 's/([?&](S|ui|uu)=)[^&]*/\\1<REDACTED>/g'`).*\n"
+    let out = markdown_to_text(md)
+    assert out.contains("| sed -E")
+    assert out.contains("<REDACTED>")
+}
+
 test "markdown_empty_and_cap" {
     assert markdown_to_text("   \n\n \n").is_empty()
     let big = std.text.with_capacity(80_000u64)
